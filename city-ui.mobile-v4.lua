@@ -2,6 +2,8 @@ local CityEnv = getgenv()
 local CityReloadState = getfenv().STATE
 local oldMenu = CityEnv.CityMenu
 if oldMenu and type(oldMenu.stop) == "function" then pcall(oldMenu.stop) end
+local oldDiagnostics = CityEnv.CityMobileDiagnostics
+if oldDiagnostics and type(oldDiagnostics.stop) == "function" then pcall(oldDiagnostics.stop) end
 local Library: any = (function()
 --[[
     Code is not as clean as it could be but it works
@@ -4444,7 +4446,8 @@ local Library: any = {
                     Name = "\0",
                     Parent = Parent.Instance,
                     BackgroundTransparency = 1,
-                    Size = UDim2.new(1, 0, 0, 12),
+                    Size = UDim2.new(1, 0, 0, 16),
+                    AutomaticSize = Enum.AutomaticSize.Y,
                     BorderSizePixel = 0
                 })
                 
@@ -4458,7 +4461,9 @@ local Library: any = {
                     Text = Label.Name,
                     BackgroundTransparency = 1,
                     BorderSizePixel = 0,
-                    AutomaticSize = Enum.AutomaticSize.XY
+                    AutomaticSize = Enum.AutomaticSize.Y,
+                    TextWrapped = true,
+                    Size = UDim2.new(1, -4, 0, 16)
                 }):AddToTheme({TextColor3 = 'Text'})
                 
                 Items["SubElements"] = Library:Create("Frame", {
@@ -5185,6 +5190,7 @@ local function drawLabel(e,view)
 end
 function state.setEnabled(v)
     state.enabled=v==true
+    if state.audit then state.audit(state.enabled) end
     if not state.enabled then for _,e in pairs(entries) do hide(e) end end
 end
 function state.stop()
@@ -5248,15 +5254,15 @@ local env = CityEnv
 local ESP = assert(env.CityESP, "ESP initialization failed")
 local UI: any = {stopped = false}
 env.CityMenu = UI
-local Window = Library:Window({Name = "CITY  /  CONTROL"})
-local aimPage = Window:Page({Name = "自瞄"})
-local page = Window:Page({Name = "视觉"})
-local weaponPage = Window:Page({Name = "武器"})
-local cosmeticPage = Window:Page({Name = "美化"})
+local Window = Library:Window({Name = "CITY  /  MOBILE V5.1"})
+local overviewPage = Window:Page({Name = "总览"})
+local aimPage = Window:Page({Name = "瞄准"})
+local page = Window:Page({Name = "绘制"})
+local cosmeticPage = Window:Page({Name = "套装"})
 local settingsPage = Window:Page({Name = "设置"})
 local section = page:Section({Name = "人物绘制", Side = 1})
 local labelSection = page:Section({Name = "名字与密度", Side = 2})
-local controls = settingsPage:Section({Name = "面板管理", Side = 2})
+local controls = overviewPage:Section({Name = "快捷操作", Side = 2})
 UI.espToggle = section:Toggle({Name = "ESP 总开关", Flag = "esp", Default = true, Callback = ESP.setEnabled})
 UI.nameToggle = section:Toggle({Name = "显示名字", Flag = "names", Default = true, Callback = function(v) ESP.names = v end})
 UI.boneToggle = section:Toggle({Name = "显示骨骼", Flag = "bones", Default = true, Callback = function(v) ESP.skeleton = v end})
@@ -5351,13 +5357,13 @@ end)
 
 -- Local adapters keep module table values and function references intact.
 local Combat: any = {
-    enabled = false, noRecoil = false, noShake = false, stopped = false,
-    radius = 160, speed = 18, maxDistance = 1500, teamCheck = true,
+    enabled = false, noShake = false, stopped = false,
+    radius = 160, speed = 18, maxDistance = 3000, teamCheck = true,
     aimPart = "Head", prediction = true, leadMs = 50, maxLeadStuds = 25,
     adaptive = true, touchFire = true, touchScope = true, nightVision = false, device = "Desktop",
-    showCircle = true, target = nil, recoilCalls = 0, shakeCalls = 0, spreadCalls = 0,
+    showCircle = true, target = nil, shakeCalls = 0, partFallback = true, scaleRadius = true,
     frames = 0, moves = 0, lastError = nil, errorReported = false,
-    focused = true, maxTurnRate = 110, deadzone = 1.75, hardLock = false, controllerVersion = 5, activationReason = "disabled", diagnostics = {},
+    focused = true, maxTurnRate = 110, deadzone = 1.75, hardLock = false, controllerVersion = 6, acquisitionReason = "idle", acquisitionStats = {}, activationReason = "disabled", diagnostics = {},
 }
 UI.combat, env.CityCombat = Combat, Combat
 local Players = game:GetService("Players")
@@ -5368,6 +5374,7 @@ local circle = Drawing.new("Circle")
 circle.Filled, circle.Thickness = false, 1
 circle.Color, circle.Transparency, circle.Visible = Color3.fromRGB(73, 209, 191), 0.8, false
 local patches = {}
+local startedAt = os.clock()
 local clientState, boltAction, recoilKey, gameControls
 local weapons = game:GetService("ReplicatedStorage"):FindFirstChild("Weapons")
 local controlsModule = game:GetService("ReplicatedStorage"):FindFirstChild("Controls")
@@ -5395,11 +5402,73 @@ if weapons then
     end
 end
 Combat.weaponReady = clientState ~= nil and type(recoilKey) == "string"
+local nextCameraLookup = 0
+function Combat.cameraAdapter()
+    if not clientState then return nil end
+    local callback = recoilKey and rawget(clientState, recoilKey)
+    if os.clock() >= nextCameraLookup or type(callback) ~= "function" then
+        nextCameraLookup = os.clock() + 0.75
+        local module = weapons and weapons:FindFirstChild("ClientState")
+        local key = module and module:GetAttribute("RK")
+        if type(key) ~= "string" and type(clientState.RecoilKey) == "function" then
+            local ok, value = pcall(clientState.RecoilKey)
+            if ok then key = value end
+        end
+        if type(key) == "string" then recoilKey = key; callback = rawget(clientState, key) end
+    end
+    Combat.weaponReady = type(callback) == "function"
+    return Combat.weaponReady and callback or nil
+end
 local function note(kind, message)
-    table.insert(Combat.diagnostics, {time = os.clock(), kind = kind, message = tostring(message)})
-    if #Combat.diagnostics > 24 then table.remove(Combat.diagnostics, 1) end
+    table.insert(Combat.diagnostics, {time = os.clock() - startedAt, timestamp = os.time(), kind = kind, message = tostring(message)})
+    if #Combat.diagnostics > 96 then table.remove(Combat.diagnostics, 1) end
+    if Combat.persistAudit then Combat.persistAudit() end
 end
 Combat.note = note
+do
+    local http = game:GetService("HttpService")
+    local queued, saving, lastSaved = false, false, -math.huge
+    local stamp = tostring(os.time()) .. "-" .. tostring(math.floor(os.clock() * 1000))
+    local folderOK = false
+    if type(makefolder) == "function" then
+        local ok = pcall(makefolder, "CityAudit")
+        folderOK = ok
+        if type(isfolder) == "function" then
+            local readOK, exists = pcall(isfolder, "CityAudit")
+            folderOK = readOK and exists == true
+        end
+    end
+    Combat.auditPath = (folderOK and "CityAudit/" or "") .. "city-v5-" .. stamp .. ".json"
+    function Combat.auditSnapshot()
+        return {schema = "city-v5-session/1", timestamp = os.time(), placeId = game.PlaceId,
+            placeVersion = game.PlaceVersion, runtimeSeconds = os.clock() - startedAt,
+            state = {aim = Combat.enabled, shake = Combat.noShake, esp = ESP.enabled,
+                device = Combat.device, trigger = Combat.activationReason,
+                acquisition = Combat.acquisitionReason, rejected = Combat.acquisitionStats},
+            cosmetic = UI.cosmetics and UI.cosmetics.getDiagnostics(),
+            performance = {espMs = ESP.averageMs},
+            errors = {combat = Combat.lastError, esp = ESP.lastError},
+            events = Combat.diagnostics, note = "Client timeline only; no server moderation result included."}
+    end
+    function Combat.persistAudit()
+        if queued or type(writefile) ~= "function" then return end
+        queued = true
+        task.defer(function()
+            if saving then queued = false; return end
+            saving = true
+            local waitTime = 0.35 - (os.clock() - lastSaved)
+            if waitTime > 0 then task.wait(waitTime) end
+            local ok, err = pcall(function()
+                local content = http:JSONEncode(Combat.auditSnapshot())
+                writefile(Combat.auditPath, content)
+            end)
+            if ok then Combat.auditError = nil else Combat.auditError = tostring(err) end
+            lastSaved, saving, queued = os.clock(), false, false
+        end)
+    end
+    ESP.audit = function(value) note("toggle", "esp=" .. tostring(value)) end
+end
+
 local function restore(name)
     local patch = patches[name]
     if not patch then return true end
@@ -5429,26 +5498,16 @@ local function fail(message)
     note("adapter", message)
     Library:Notification(tostring(message), 4, Color3.fromRGB(255, 125, 98))
 end
-function Combat.setNoRecoil(value)
-    Combat.noRecoil = value == true
-    if not value then restore("recoil"); return end
-    local callback = clientState and recoilKey and rawget(clientState, recoilKey)
-    local ok, err = install("recoil", callback, function(original, pitch, yaw, ...)
-        if Combat.noRecoil and not Combat.stopped then
-            Combat.recoilCalls = Combat.recoilCalls + 1
-            return original(0, 0)
-        end
-        return original(pitch, yaw, ...)
-    end)
-    if not ok then Combat.noRecoil = false; fail(err or "后座接口尚未就绪") end
-end
 function Combat.setNoShake(value)
     Combat.noShake = value == true
+    note("toggle", "noShake=" .. tostring(Combat.noShake))
     if not value then restore("shake"); return end
     local ok, err = install("shake", boltAction and boltAction.ScopeShake, function(original, ...)
         if Combat.noShake and not Combat.stopped then
             Combat.shakeCalls = Combat.shakeCalls + 1
-            return CFrame.identity
+            local results = table.pack(original(...))
+            if typeof(results[1]) == "CFrame" then results[1] = CFrame.identity end
+            return table.unpack(results, 1, results.n)
         end
         return original(...)
     end)
@@ -5502,8 +5561,10 @@ function Combat.clearSight(origin, destination, character)
     if direction.Magnitude < 0.01 then return true end
     local exclusions = {workspace.CurrentCamera}
     if LocalPlayer.Character then table.insert(exclusions, LocalPlayer.Character) end
-    local fx = workspace:FindFirstChild("FX")
-    if fx then table.insert(exclusions, fx) end
+    for _, name in ipairs({"FX", "CityCosmeticsLocal", "ClientHitboxes"}) do
+        local object = workspace:FindFirstChild(name)
+        if object then exclusions[#exclusions + 1] = object end
+    end
     local hit
     local complete = false
     for _ = 1, 24 do
@@ -5554,6 +5615,7 @@ local trackingPart, trackingPosition
 local trackingVelocity = Vector3.zero
 local trackingLead = Vector3.zero
 local trackingCamera, trackingFov
+local nextAcquisition = 0
 local pendingMouse = Vector2.zero
 function Combat.resolveAimPart(character)
     for _, name in ipairs(aimParts[Combat.aimPart] or aimParts.Head) do
@@ -5609,8 +5671,13 @@ local function projectedAim(part, camera, dt)
     trackingLead = trackingLead:Lerp(desired, 1 - math.exp(-22 * math.max(dt, 0)))
     local predicted = part.Position + trackingLead
     local point, visible = camera:WorldToViewportPoint(predicted)
-    -- Pause while the filtered lead is obstructed instead of snapping between two aim points.
-    if not visible or point.Z <= 0 or not Combat.clearSight(camera.CFrame.Position, predicted, character) then return nil end
+    -- A visible body position remains usable when the filtered prediction crosses cover.
+    if not visible or point.Z <= 0 or not Combat.clearSight(camera.CFrame.Position, predicted, character) then
+        trackingLead = Vector3.zero
+        predicted = part.Position
+        point, visible = camera:WorldToViewportPoint(predicted)
+        if not visible or point.Z <= 0 or not Combat.clearSight(camera.CFrame.Position, predicted, character) then return nil end
+    end
     return Vector2.new(point.X, point.Y), predicted
 end
 
@@ -5680,33 +5747,61 @@ function Combat.mouseGain()
 end
 
 local function candidate(player, camera, center, limit)
-    if not player or player.Parent ~= Players then return nil, nil, nil, "invalid" end
-    if player == LocalPlayer then return nil, nil, nil, "invalid" end
+    local function reject(reason)
+        Combat.acquisitionStats[reason] = (Combat.acquisitionStats[reason] or 0) + 1
+        return nil, nil, nil, reason
+    end
+    if not player or player.Parent ~= Players or player == LocalPlayer then return reject("invalid") end
     if Combat.teamCheck and not LocalPlayer.Neutral and not player.Neutral
-        and LocalPlayer.Team ~= nil and player.Team == LocalPlayer.Team then return nil, nil, nil, "invalid" end
+        and LocalPlayer.Team ~= nil and player.Team == LocalPlayer.Team then return reject("team") end
     local character = player.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    local part = character and Combat.resolveAimPart(character)
-    if not humanoid or humanoid.Health <= 0 or not part
-        or character:FindFirstChildOfClass("ForceField") then return nil, nil, nil, "invalid" end
-    local delta = part.Position - camera.CFrame.Position
-    if delta.Magnitude > Combat.maxDistance then return nil, nil, nil, "invalid" end
-    local point, visible = camera:WorldToViewportPoint(part.Position)
-    if not visible or point.Z <= 0 then return nil end
-    local screen = Vector2.new(point.X, point.Y)
-    local distance = (screen - center).Magnitude
-    if distance > limit then return nil end
-    if not Combat.clearSight(camera.CFrame.Position, part.Position, character) then return nil end
-    return screen, distance, part
+    local preferred = character and Combat.resolveAimPart(character)
+    if not character or not humanoid or not preferred then return reject("not_replicated") end
+    if humanoid.Health <= 0 or character:FindFirstChildOfClass("ForceField") then return reject("invalid") end
+    local candidates = {preferred}
+    if Combat.partFallback then
+        for _, name in ipairs({"UpperTorso", "Torso", "LowerTorso", "Head", "HumanoidRootPart"}) do
+            local part = character:FindFirstChild(name)
+            if part and part:IsA("BasePart") and not table.find(candidates, part) then candidates[#candidates + 1] = part end
+        end
+    end
+    local lastReason = "occluded"
+    for _, part in ipairs(candidates) do
+        local delta = part.Position - camera.CFrame.Position
+        if delta.Magnitude > Combat.maxDistance then return reject("distance") end
+        local point, visible = camera:WorldToViewportPoint(part.Position)
+        if visible and point.Z > 0 then
+            local screen = Vector2.new(point.X, point.Y)
+            local distance = (screen - center).Magnitude
+            if distance <= limit then
+                if Combat.clearSight(camera.CFrame.Position, part.Position, character) then return screen, distance, part end
+                lastReason = "occluded"
+            else lastReason = "fov" end
+        else lastReason = "offscreen" end
+    end
+    return reject(lastReason)
+end
+function Combat.searchRadius(camera)
+    local hip = cameraConfig and cameraConfig.Global and tonumber(cameraConfig.Global.HipFOV) or 70
+    local scale = math.tan(math.rad(math.clamp(hip, 10, 120)) * 0.5)
+        / math.tan(math.rad(math.clamp(camera.FieldOfView, 5, 120)) * 0.5)
+    if not Combat.scaleRadius then scale = 1 end
+    return math.min(camera.ViewportSize.Magnitude * 0.49, Combat.radius * math.clamp(scale, 0.5, 8))
+end
+function Combat.targetDeadzone(part, camera)
+    local distance = math.max((part.Position - camera.CFrame.Position).Magnitude, 1)
+    local focal = camera.ViewportSize.Y / (2 * math.tan(math.rad(camera.FieldOfView) * 0.5))
+    local projectedHalf = focal * math.min(part.Size.X, part.Size.Y) / (2 * distance)
+    return math.clamp(projectedHalf * 0.15, 0.1, Combat.deadzone)
 end
 function Combat.stop()
     if Combat.stopped then return end
+    note("lifecycle", "unload")
     Combat.stopped = true
-    Combat.enabled, Combat.noRecoil, Combat.noShake = false, false, false
+    Combat.enabled, Combat.noShake = false, false
     Combat.resetTracking()
-    if Combat.setNoSpread then Combat.setNoSpread(false) end
     RunService:UnbindFromRenderStep("CityCombatAim")
-    restore("recoil")
     restore("shake")
     circle:Remove()
     if Combat.cleanupExtras then Combat.cleanupExtras() end
@@ -5716,11 +5811,12 @@ local function step(dt)
     Combat.frames = Combat.frames + 1
     local camera = workspace.CurrentCamera
     if not camera then circle.Visible = false; Combat.resetTracking(); return end
-    local discontinuity = camera ~= trackingCamera or (trackingFov and math.abs(camera.FieldOfView - trackingFov) > 3)
+    local discontinuity = camera ~= trackingCamera
     trackingCamera, trackingFov = camera, camera.FieldOfView
-    if dt <= 0 or dt > 0.12 or discontinuity then Combat.resetTracking(); return end
+    if dt <= 0 or dt > 0.25 or discontinuity then Combat.resetTracking(); nextAcquisition = 0; return end
     local center = camera.ViewportSize * 0.5
-    circle.Position, circle.Radius = center, Combat.radius
+    local searchRadius = Combat.searchRadius(camera)
+    circle.Position, circle.Radius = center, searchRadius
     circle.Visible = Combat.enabled and Combat.showCircle and not Window.IsOpen
     local character = LocalPlayer.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -5732,14 +5828,16 @@ local function step(dt)
     end
     rayParams.FilterDescendantsInstances = {character, camera}
     local point, selectedPart
+    Combat.acquisitionStats = {}
     if Combat.target then
-        local p, _, part, reason = candidate(Combat.target, camera, center, Combat.radius * 1.35 + 12)
+        local p, _, part, reason = candidate(Combat.target, camera, center, searchRadius * 1.2 + 6)
         point, selectedPart = p, part
         if p then
             Combat.lostSince = nil
-        elseif reason ~= "invalid" then
+        elseif reason == "occluded" or reason == "offscreen" or reason == "fov" then
             Combat.lostSince = Combat.lostSince or os.clock()
-            if os.clock() - Combat.lostSince < 0.25 then
+            if os.clock() - Combat.lostSince < 0.12 then
+                Combat.acquisitionReason = reason
                 remainder, pendingMouse = Vector2.zero, Vector2.zero
                 return
             end
@@ -5747,24 +5845,29 @@ local function step(dt)
     end
     if not point then
         Combat.resetTracking()
-        local best = Combat.radius
+        if os.clock() < nextAcquisition then return end
+        nextAcquisition = os.clock() + 0.08
+        local best = searchRadius
         for _, player in ipairs(Players:GetPlayers()) do
             local p, distance, part = candidate(player, camera, center, best)
             if p then point, best, Combat.target, selectedPart = p, distance, player, part end
         end
     end
-    if not selectedPart then Combat.resetTracking(); return end
+    if not selectedPart then
+        Combat.acquisitionReason = "no_candidate"
+        Combat.resetTracking(); return
+    end
+    Combat.acquisitionReason = "tracking"
     local predicted
     point, predicted = projectedAim(selectedPart, camera, dt)
     if not point then remainder, pendingMouse = Vector2.zero, Vector2.zero; return end
     local delta = point - center
-    if delta.Magnitude <= Combat.deadzone then remainder, pendingMouse = Vector2.zero, Vector2.zero; return end
+    if delta.Magnitude <= Combat.targetDeadzone(selectedPart, camera) then remainder, pendingMouse = Vector2.zero, Vector2.zero; return end
     local errorAngle = Combat.angleError(camera.CFrame.LookVector, predicted - camera.CFrame.Position)
     local correction = Combat.angleStep(errorAngle, dt)
     -- Hard lock uses the synchronous camera adapter, avoiding delayed native mouse corrections.
     if Combat.hardLock or Combat.device == "Touch" then
-        local recoil = patches.recoil and patches.recoil.original
-            or (clientState and recoilKey and rawget(clientState, recoilKey))
+        local recoil = Combat.cameraAdapter()
         if type(recoil) == "function" then
             recoil(correction.X, correction.Y)
             Combat.moves = Combat.moves + 1
@@ -5795,9 +5898,11 @@ RunService:BindToRenderStep("CityCombatAim", Enum.RenderPriority.Camera.Value - 
     end
 end)
 local aimSection = aimPage:Section({Name = "目标与跟随", Side = 1})
-local gunSection = weaponPage:Section({Name = "武器适配", Side = 1})
+local gunSection = aimPage:Section({Name = "镜头稳定", Side = 2})
 UI.aimToggle = aimSection:Toggle({Name = "启用自瞄", Flag = "cityAim", Default = false,
     Callback = function(v)
+        note("toggle", "aim=" .. tostring(v))
+        nextAcquisition = 0
         Combat.enabled = v
         Combat.resetTracking()
         if not v and Combat.clearTouchActions then Combat.clearTouchActions() end
@@ -5809,15 +5914,19 @@ UI.speedSlider = aimSection:Slider({Name = "锁定强度（越高越紧）", Fla
 UI.hardLockToggle = aimSection:Toggle({Name = "锁死（即时跟随）", Flag = "cityHardLock", Default = false,
     Callback = function(v) Combat.hardLock = v; Combat.resetTracking() end})
 aimSection:Label({Name = "锁死开启：跳过平滑；关闭恢复原强度"})
-aimSection:Slider({Name = "最大距离", Flag = "cityAimDistance", Min = 50, Max = 3000, Default = 1500,
+aimSection:Slider({Name = "最大距离", Flag = "cityAimDistance", Min = 50, Max = 5000, Default = 3000,
     Callback = function(v) Combat.maxDistance = v end})
 aimSection:Toggle({Name = "忽略队友", Flag = "cityAimTeam", Default = true,
     Callback = function(v) Combat.teamCheck = v; Combat.resetTracking() end})
 aimSection:Toggle({Name = "显示范围圈", Flag = "cityAimCircle", Default = true,
     Callback = function(v) Combat.showCircle = v end})
-aimSection:Label({Name = "防抖：中心死区 / 角度限幅 / 优先保持目标"})
+aimSection:Toggle({Name = "开镜范围按视野缩放", Flag = "cityScaleRadiusV5", Default = true,
+    Callback = function(v) Combat.scaleRadius = v end})
+aimSection:Toggle({Name = "首选部位不可见时切换可见部位", Flag = "cityPartFallbackV5", Default = true,
+    Callback = function(v) Combat.partFallback = v; Combat.resetTracking() end})
+aimSection:Label({Name = "远处人物尚未复制到客户端时不能选中"})
 local predictionSection = aimPage:Section({Name = "位置与预判", Side = 2})
-local touchSection = aimPage:Section({Name = "自瞄触发（所有设备）", Side = 1})
+local touchSection = aimPage:Section({Name = "按住触发", Side = 1})
 UI.fireAimToggle = touchSection:Toggle({Name = "开火时自瞄", Flag = "cityTouchFire", Default = true,
     Callback = function(v) Combat.touchFire = v; Combat.resetTracking() end})
 UI.scopeAimToggle = touchSection:Toggle({Name = "开镜时自瞄", Flag = "cityTouchScope", Default = true,
@@ -5846,100 +5955,11 @@ UI.adaptiveToggle = predictionSection:Toggle({
 predictionSection:Label({Name = "自适应：近距离少补偿，远距离渐增并限幅"})
 predictionSection:Label({Name = "瞄在目标前方过多时，降低提前量"})
 predictionSection:Label({Name = "远距离可选胸部；不含火箭弹道预判"})
-UI.recoilToggle = gunSection:Toggle({Name = "武器无后座", Flag = "cityNoRecoil", Default = false, Callback = Combat.setNoRecoil})
-UI.shakeToggle = gunSection:Toggle({Name = "开镜无抖动", Flag = "cityNoShake", Default = false, Callback = Combat.setNoShake})
-gunSection:Label({Name = Combat.weaponReady and "当前游戏武器接口：已就绪" or "当前游戏武器接口：不可用"})
-gunSection:Label({Name = "关闭或卸载会撤销本脚本的适配"})
+UI.shakeToggle = gunSection:Toggle({Name = "开镜防抖（默认关闭）", Flag = "cityNoShake", Default = false, Callback = Combat.setNoShake})
+gunSection:Label({Name = Combat.weaponReady and "相机接口：已就绪" or "相机接口：等待游戏加载"})
+gunSection:Label({Name = "防抖默认关闭；不改弹道与武器散布"})
 
 
-
-Combat.noSpread = false
-local function weaponSpreadClosures()
-    if type(filtergc) ~= "function" or type(debug.getupvalues) ~= "function" then return nil end
-    local scripts = LocalPlayer:FindFirstChild("PlayerScripts")
-    local scriptObject = scripts and scripts:FindFirstChild("WeaponClient")
-    if not scriptObject then return nil end
-    local ok, result = pcall(filtergc :: any, "function", {Name = "fire", IgnoreExecutor = true}, false)
-    if not ok or type(result) ~= "table" then return nil end
-    local selected
-    for _, fire in ipairs(result) do
-        local valid, scope = pcall(getfenv, fire)
-        if valid and scope.script == scriptObject then
-            local read, upvalues = pcall(debug.getupvalues, fire)
-            if read and type(upvalues) == "table" then
-                local refs = {}
-                for _, callback in pairs(upvalues) do
-                    if type(callback) == "function" then
-                        local found, info = pcall(debug.getinfo, callback)
-                        if found and type(info) == "table" then
-                            local name = info.name
-                            if name == "currentSpread" or name == "pelletDirs" or name == "bloomDir" then
-                                refs[name] = callback
-                            end
-                        end
-                    end
-                end
-                if refs.currentSpread and refs.pelletDirs and refs.bloomDir then
-                    -- Hook clones share names and environments; only the live caller's references are authoritative.
-                    if selected and (selected.currentSpread ~= refs.currentSpread or selected.pelletDirs ~= refs.pelletDirs) then
-                        return nil
-                    end
-                    selected = refs
-                end
-            end
-        end
-    end
-    return selected
-end
-Combat.spreadSeen, Combat.pelletCalls = 0, 0
-function Combat.setNoSpread(value)
-    if not value then
-        Combat.noSpread = false
-        restore("spread")
-        restore("pellets")
-        return
-    end
-    if Combat.noSpread then return end
-    local refs = weaponSpreadClosures()
-    if not refs then fail("无法唯一定位当前射击函数的散布接口"); return end
-    local spread, pellets = refs.currentSpread, refs.pelletDirs
-    local ok, err = install("spread", spread, function(original, ...)
-        Combat.spreadSeen = Combat.spreadSeen + 1
-        if Combat.noSpread and not Combat.stopped then
-            Combat.spreadCalls = Combat.spreadCalls + 1
-            return 0
-        end
-        return original(...)
-    end)
-    if ok then
-        ok, err = install("pellets", pellets, function(original, direction, ...)
-            local directions = original(direction, ...)
-            Combat.pelletCalls = Combat.pelletCalls + 1
-            if Combat.noSpread and not Combat.stopped then
-                local aligned = table.clone(directions)
-                for i in ipairs(aligned) do aligned[i] = direction end
-                return aligned
-            end
-            return directions
-        end)
-    end
-    if not ok then Combat.setNoSpread(false); fail(err or "散布适配失败"); return end
-    Combat.noSpread = true
-end
-UI.spreadToggle = gunSection:Toggle({Name = "无弹道散布", Flag = "cityNoSpread", Default = false,
-    Callback = function(value)
-        Combat.setNoSpread(value)
-        if value and not Combat.noSpread then
-            task.defer(function()
-                if not Combat.stopped then UI.spreadToggle:Set(false) end
-            end)
-        end
-    end})
-local compatibility = weaponPage:Section({Name = "兼容状态", Side = 2})
-compatibility:Label({Name = "武器配置与冻结状态保持原值"})
-compatibility:Label({Name = "后座函数引用保持不变"})
-compatibility:Label({Name = "功能默认关闭；开启后可单独撤销"})
-compatibility:Label({Name = "本地适配状态不代表服务端封禁结果"})
 
 -- Reversible lighting overrides and input-mode-specific activation.
 local Lighting = game:GetService("Lighting")
@@ -6084,13 +6104,14 @@ end
 
 -- Appearance lives in independent client-created models, outside the replicated character.
 do
-    local Cosmetic: any = {enabled = false, stopped = false, version = 3, profile = "Moon", variant = "Bone", killEffects = true, status = "已关闭", applications = 0, shots = 0}
+    local Cosmetic: any = {enabled = false, stopped = false, agentColor = "Black", secretBlack = false, trackerEnabled = true, shotEffects = true, shotSounds = true, screenOnKill = false, assetStatus = {}, version = 6, profile = "Moon", variant = "Bone", killEffects = true, status = "已关闭", applications = 0, shots = 0}
     UI.cosmetics = Cosmetic
     local Replicated = game:GetService("ReplicatedStorage")
     local Collection = game:GetService("CollectionService")
     local Debris = game:GetService("Debris")
     local catalog, registry, effects, poignee, moonStyle, moonSound
     local folder, bodyModel, gunModel, bodySource, gunSource, shotTool, shotConnection
+    local lastGunSignature, nextGunRetry = nil, 0
     local links, hidden, effectNodes, bodyParts = {}, {}, {}, {}
     local bodyNames = {
         Head = true, Torso = true, UpperTorso = true, LowerTorso = true,
@@ -6104,6 +6125,7 @@ do
         Moon = {label = "月亮", skin = "ShootingStars", message = "Eclipsed", color = Color3.fromRGB(139,154,177)},
         Sun = {label = "太阳", skin = "SolarWind", message = "Irradiated", color = Color3.fromRGB(255,174,58)},
         Skeleton = {label = "骷髅", message = "SixFeetUnder", color = Color3.fromRGB(222,222,205)},
+        Agent = {label = "SECRET AGENT PACK", skin = "SecretAgent", message = "BlewCover", color = Color3.fromRGB(230,30,40)},
     }
     local look = {color = profiles.Moon.color, material = Enum.Material.Neon, noHead = true}
     for _, display in ipairs(Collection:GetTagged("VitrineSunMoon")) do
@@ -6139,7 +6161,7 @@ do
         elseif part.LocalTransparencyModifier ~= 1 then
             state.original = part.LocalTransparencyModifier
         end
-        part.LocalTransparencyModifier = 1
+        if part.LocalTransparencyModifier ~= 1 then part.LocalTransparencyModifier = 1 end
     end
     local function clearGroup(group)
         for i = #links, 1, -1 do
@@ -6219,7 +6241,351 @@ do
         end
         copy.Parent = bodyModel
     end
+    local function warnAsset(component, detail)
+        Cosmetic.assetStatus[component] = tostring(detail)
+    end
+    local function optionalModule(parent, name)
+        local module = parent and parent:FindFirstChild(name)
+        if not module then return nil end
+        local ok, value = pcall(require, module)
+        if ok and type(value) == "table" then return value end
+        return nil
+    end
+    local agentManifest = {
+        body = "Invisible", skin = "SecretAgent", weapon = "G36",
+        message = "BlewCover", kill = "Agent", tracer = "Agent", sound = "Agent",
+        killTemplate = "Death.Death_Agent",
+    }
+    local secretFX, trackerGui, trackerLabel, trackerFill, trackerAmount, trackerIcon
+    local trackerSet, trackerSteps = nil, {}
+    local function destroyTracker()
+        if trackerGui then trackerGui:Destroy() end
+        trackerGui, trackerLabel, trackerFill, trackerAmount, trackerIcon = nil, nil, nil, nil, nil
+    end
+    local function applySecret(object)
+        if Cosmetic.profile ~= "Agent" or not Cosmetic.secretBlack or not secretFX then return end
+        local ok, err = pcall(secretFX.Apply, object, true)
+        if not ok then Cosmetic.assetStatus.secretFX = "暗色效果失败：" .. tostring(err) end
+    end
+    local function findPath(parent, value)
+        if type(value) ~= "string" or value == "" then return nil end
+        local node = parent
+        for segment in tostring(value or ""):gmatch("[^%.]+") do
+            node = node and node:FindFirstChild(segment)
+        end
+        return node
+    end
+    local function weaponId(source)
+        local character = LocalPlayer.Character
+        local tool = character and character:FindFirstChildOfClass("Tool")
+        local name = tool and tool:GetAttribute("Weapon")
+        if type(name) == "string" then return name end
+        if tool then return tool.Name end
+        return source and source.Name or ""
+    end
+    local function jointC1(part)
+        local rig = part:FindFirstAncestorOfClass("Model")
+        for _, node in ipairs(rig and rig:GetDescendants() or part:GetChildren()) do
+            if node:IsA("Motor6D") and node.Part1 == part then return node.Name, node.C1 end
+            if node:IsA("AnimationConstraint") then
+                local attachment = node.Attachment1
+                if attachment and attachment.Parent == part then return node.Name, attachment.CFrame end
+            end
+        end
+        return nil
+    end
+    local function bodyOffset(copy, source)
+        local name, localCF = jointC1(copy)
+        local sourceName, sourceCF = jointC1(source)
+        if name and sourceName == name and sourceCF then return sourceCF * localCF:Inverse() end
+        return CFrame.identity
+    end
+    local function resolveAgentAssets()
+        local profile = profiles.Agent
+        profile.skin, profile.message = agentManifest.skin, agentManifest.message
+        Cosmetic.assetStatus = {}
+        local skins = Replicated:FindFirstChild("AgentSkins")
+        assert(skins and skins:FindFirstChild(Cosmetic.agentColor), "当前客户端没有 Agent " .. Cosmetic.agentColor .. " 模型")
+        Cosmetic.assetStatus.body = "Invisible / " .. Cosmetic.agentColor
+        local definition = catalog.Skins and catalog.Skins[agentManifest.skin]
+        Cosmetic.assetStatus.camo = definition and "SecretAgent：仅 G36 整枪替换" or "SecretAgent 目录缺失"
+        local model
+        if definition and type(catalog.SkinVisual) == "function" then
+            local ok, result = pcall(catalog.SkinVisual, agentManifest.weapon, {Skin = agentManifest.skin})
+            if ok then model = result end
+        end
+        Cosmetic.assetStatus.gunModel = model and "G36_SecretAgent 已找到" or "G36_SecretAgent 尚未复制"
+        local messages = optionalModule(Replicated, "KillMessages")
+        Cosmetic.assetStatus.killScreen = messages and messages.ById and messages.ById[agentManifest.message]
+            and "BlewCover / Agent 档案屏幕" or "BlewCover 屏幕目录缺失"
+        local defs = optionalModule(Replicated, "KillEffects")
+        local config = defs and defs.Effects and defs.Effects.Agent
+        local source = config and findPath(Replicated:FindFirstChild("FX"), config.Template)
+        if not source then
+            local fallback = Replicated:FindFirstChild("KillFX")
+            source = fallback and fallback:FindFirstChild("Agent")
+        end
+        Cosmetic.assetStatus.killFX = source and "Agent 原生击杀资源已找到" or "Agent 击杀资源缺失"
+        local fx = Replicated:FindFirstChild("FX")
+        local nativeTracer = fx and findPath(fx, "Tracers.Agent.Tracer")
+        Cosmetic.assetStatus.tracer = nativeTracer and "Agent 双层曳光" or (moonStyle and "原生 TracerStyle" or "曳光缺失")
+        Cosmetic.assetStatus.shotSound = moonSound and "Agent / 98642574363925" or "Agent 枪声目录缺失"
+        secretFX = optionalModule(Replicated, "SecretFX")
+        Cosmetic.assetStatus.secretFX = secretFX and "暗色效果可选" or "SecretFX 不可用"
+        local wardrobe = optionalModule(Replicated, "WardrobeCatalog")
+        trackerSet, trackerSteps = nil, {}
+        if wardrobe then
+            local familyId = agentManifest.body
+            for key, entry in pairs(wardrobe.KillLockSets or {}) do
+                if type(entry) == "table" and (key == agentManifest.body or entry.skin == agentManifest.body) then
+                    trackerSet, familyId = entry, key
+                    break
+                end
+            end
+            local family = wardrobe.Families and (wardrobe.Families[familyId] or wardrobe.Families[agentManifest.body])
+            if trackerSet then
+                for _, style in ipairs(family and family.styles or {}) do
+                    local required = trackerSet.locks and tonumber(trackerSet.locks[style.id])
+                    if required then trackerSteps[#trackerSteps + 1] = {name = style.name, kills = required} end
+                end
+                table.sort(trackerSteps, function(a, b) return a.kills < b.kills end)
+            end
+        end
+        Cosmetic.assetStatus.tracker = trackerSet and type(trackerSet.stat) == "string" and "读取真实计数，不改解锁状态" or "WardrobeCatalog 进度定义缺失"
+    end
+    local function updateAgentTracker()
+        if not Cosmetic.enabled or Cosmetic.profile ~= "Agent" or not Cosmetic.trackerEnabled then destroyTracker(); return end
+        if not trackerSet or type(trackerSet.stat) ~= "string" then return end
+        if not trackerGui or not trackerGui.Parent then
+            destroyTracker()
+            local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+            local original = playerGui and playerGui:FindFirstChild("AgentTracker")
+            local template = original and original:FindFirstChild("Tracker")
+            trackerGui = Instance.new("ScreenGui")
+            trackerGui.Name, trackerGui.ResetOnSpawn, trackerGui.IgnoreGuiInset = "UrbanAgentProgress", false, true
+            trackerGui.DisplayOrder = 45
+            if template then
+                local root = template:Clone()
+                for _, node in ipairs(root:GetDescendants()) do if node:IsA("LuaSourceContainer") then node:Destroy() end end
+                root.Name, root.Visible = "Progress", true
+                if root:IsA("CanvasGroup") then root.GroupTransparency = 0 end
+                root.AnchorPoint, root.Position = Vector2.new(0, 0), UDim2.fromOffset(12, 58)
+                root.Size, root.Parent = UDim2.fromOffset(260, 84), trackerGui
+                local panel = root:FindFirstChild("Panel")
+                trackerLabel = panel and panel:FindFirstChild("Title")
+                local bar = panel and panel:FindFirstChild("Bar")
+                trackerFill, trackerAmount = bar and bar:FindFirstChild("Fill"), bar and bar:FindFirstChild("Amount")
+                local badge = panel and panel:FindFirstChild("Badge")
+                trackerIcon = badge and badge:FindFirstChild("Icon")
+            end
+            if not trackerLabel then
+                trackerGui:ClearAllChildren()
+                local panel = Instance.new("Frame")
+                panel.Name, panel.BackgroundColor3, panel.BackgroundTransparency = "Progress", Color3.fromRGB(22, 26, 33), 0.15
+                panel.Size, panel.Position, panel.Parent = UDim2.fromOffset(260, 74), UDim2.fromOffset(12, 58), trackerGui
+                trackerLabel = Instance.new("TextLabel")
+                trackerLabel.Text, trackerLabel.Font, trackerLabel.TextSize, trackerLabel.TextWrapped = "", Enum.Font.Gotham, 13, true
+                trackerLabel.TextColor3, trackerLabel.BackgroundTransparency = Color3.new(1, 1, 1), 1
+                trackerLabel.Size, trackerLabel.Position, trackerLabel.Parent = UDim2.new(1, -12, 0, 58), UDim2.fromOffset(6, 4), panel
+                trackerFill, trackerAmount, trackerIcon = nil, nil, nil
+            end
+            trackerGui.Parent = playerGui
+        end
+        local root = trackerGui:FindFirstChild("Progress")
+        if root then root.Visible = not (clientState and (clientState.WardrobeOpen or clientState.BetaReveal)) end
+        local count = tonumber(LocalPlayer:GetAttribute(trackerSet.stat))
+        if not count then
+            trackerLabel.Text = "AGENT · 真实统计尚未同步"
+            if trackerAmount then trackerAmount.Text = "等待统计" end
+            if trackerFill then trackerFill.Size = UDim2.fromScale(0, 1) end
+            return
+        end
+        count = math.max(0, count)
+        local target
+        for _, entry in ipairs(trackerSteps) do if count < entry.kills then target = entry; break end end
+        local title = target and ("AGENT · " .. tostring(target.name)) or "AGENT · 当前配色进度已完成"
+        local amount = target and string.format("%d / %d %s KILLS", count, target.kills, tostring(trackerSet.weapon or "")) or (tostring(count) .. " KILLS")
+        trackerLabel.Text = trackerAmount and title or title .. "\n" .. amount
+        if trackerAmount then trackerAmount.Text = amount end
+        if trackerFill then trackerFill.Size = UDim2.fromScale(target and math.clamp(count / math.max(1, target.kills), 0, 1) or 1, 1) end
+        if trackerIcon and trackerSet.icon then trackerIcon.Image = trackerSet.icon end
+    end
+    local function buildAgentGun(source)
+        local name = weaponId(source)
+        if name ~= agentManifest.weapon then
+            Cosmetic.assetStatus.camo = "SecretAgent 仅适配 G36；当前武器 " .. name
+            return
+        end
+        local ok, template = pcall(catalog.SkinVisual, name, {Skin = agentManifest.skin})
+        if not ok or not template or not template:IsA("Model") or not template.PrimaryPart then
+            Cosmetic.assetStatus.gunModel = "G36_SecretAgent 缺失，保留原枪"
+            return
+        end
+        local anchor = source:IsA("Model") and source.PrimaryPart or source:FindFirstChildWhichIsA("BasePart", true)
+        if not anchor then Cosmetic.assetStatus.gunModel = "当前枪械显示根部件缺失"; return end
+        local copy = template:Clone()
+        gunModel = copy
+        local templateRoot = copy.PrimaryPart
+        local templateRootCF = templateRoot.CFrame
+        local visualFolder = Replicated:FindFirstChild("WeaponVisuals")
+        local baseModel = visualFolder and visualFolder:FindFirstChild(name)
+        local baseRoot = baseModel and (baseModel:IsA("Model") and baseModel.PrimaryPart or baseModel:FindFirstChildWhichIsA("BasePart", true))
+        local mods = {Skin = agentManifest.skin}
+        local tool = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")
+        local encoded = tool and tool:GetAttribute("Mods")
+        if encoded and type(catalog.Decode) == "function" then
+            local decoded, value = pcall(catalog.Decode, encoded)
+            if decoded and type(value) == "table" then mods = table.clone(value); mods.Skin = agentManifest.skin end
+        end
+        copy:SetAttribute("SkinShot", true)
+        if type(catalog.Apply) == "function" then
+            local applied, err = pcall(catalog.Apply, copy, name, mods)
+            if not applied then warnAsset("attachments", tostring(err)) end
+        end
+        local unique, duplicate = {}, {}
+        for _, part in ipairs(source:GetDescendants()) do
+            if part:IsA("BasePart") then
+                if unique[part.Name] then duplicate[part.Name] = true else unique[part.Name] = part end
+            end
+        end
+        makeVisualOnly(copy)
+        local count = 0
+        for _, part in ipairs(copy:GetDescendants()) do
+            if part:IsA("BasePart") then
+                local live = not duplicate[part.Name] and unique[part.Name] or nil
+                local canonical = baseModel and baseModel:FindFirstChild(part.Name, true)
+                local relative = templateRootCF:ToObjectSpace(part.CFrame)
+                local offset
+                if live and canonical and canonical:IsA("BasePart") and baseRoot then
+                    offset = baseRoot.CFrame:ToObjectSpace(canonical.CFrame):Inverse() * relative
+                else live, offset = anchor, relative end
+                part.CFrame = live.CFrame * offset
+                links[#links + 1] = {source = live, copy = part, group = "gun", offset = offset, effect = true}
+                count += 1
+            elseif part:IsA("ParticleEmitter") then
+                effectNodes[#effectNodes + 1] = {object = part, group = "gun", enabled = part.Enabled}
+            end
+        end
+        assert(count > 0, "G36 专属模型没有部件")
+        applySecret(copy)
+        copy.Name, copy.Parent = "UrbanG36SecretAgent", folder
+        for _, part in ipairs(source:GetDescendants()) do if part:IsA("BasePart") then hide(part, "gun") end end
+        Cosmetic.assetStatus.gunModel = "G36_SecretAgent 已应用 / " .. count .. " 个部件"
+        Cosmetic.assetStatus.camo = "SecretAgent 专属模型，保留原材质贴图"
+        Cosmetic.applications += 1
+    end
+    local function agentTracer(origin, destination)
+        local template = findPath(Replicated:FindFirstChild("FX"), "Tracers.Agent.Tracer")
+        if not template then return false end
+        local beams = {}
+        for _, node in ipairs(template:GetDescendants()) do if node:IsA("Beam") then beams[#beams + 1] = node end end
+        if #beams == 0 then return false end
+        local holder = Instance.new("Part")
+        holder.Name, holder.Size, holder.Transparency, holder.CFrame = "UrbanAgentTracer", Vector3.one * 0.05, 1, CFrame.new(origin)
+        holder.Anchored, holder.CanCollide, holder.CanTouch, holder.CanQuery, holder.CastShadow = true, false, false, false, false
+        local first, last = Instance.new("Attachment"), Instance.new("Attachment")
+        first.Parent, last.Parent, last.Position = holder, holder, destination - origin
+        for _, beam in ipairs(beams) do
+            local copy = beam:Clone()
+            copy.Attachment0, copy.Attachment1, copy.Enabled, copy.Parent = first, last, true, holder
+        end
+        applySecret(holder)
+        holder.Parent = folder
+        Debris:AddItem(holder, 0.12)
+        return true
+    end
+    local function buildAgentBody(character)
+        clearGroup("body")
+        if bodyModel then bodyModel:Destroy() end
+        local skins = Replicated:FindFirstChild("AgentSkins")
+        local template = skins and skins:FindFirstChild(Cosmetic.agentColor)
+        assert(template and template:IsA("Model"), "Agent 配色模型缺失")
+        local model = template:Clone()
+        assert(model, "Agent 模型无法复制")
+        bodyModel = model
+        local appearanceHumanoid = model:FindFirstChildOfClass("Humanoid")
+        local attachments = {}
+        local firstSource = character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("UpperTorso")
+        assert(firstSource and firstSource:IsA("BasePart"), "角色骨架尚未加载")
+        local templateRoot = model:FindFirstChild(firstSource.Name)
+        if templateRoot and templateRoot:IsA("BasePart") then
+            local ratio = firstSource.Size.Y / math.max(templateRoot.Size.Y, 0.01)
+            model:ScaleTo(math.clamp(model:GetScale() * ratio, 0.5, 2))
+        end
+        for _, node in ipairs(model:GetDescendants()) do
+            if node:IsA("BasePart") then node.Anchored = true
+            elseif node:IsA("JointInstance") or node:IsA("WeldConstraint") or node:IsA("Constraint") then
+                pcall(function() node.Enabled = false end)
+            end
+        end
+        bodySource, bodyParts = character, {}
+        for _, part in ipairs(character:GetChildren()) do
+            if part:IsA("BasePart") and bodyNames[part.Name] then bodyParts[part.Name] = part end
+        end
+        for _, copy in ipairs(model:GetChildren()) do
+            if copy:IsA("BasePart") then
+                local source = character:FindFirstChild(copy.Name)
+                if source and source:IsA("BasePart") then
+                    local offset = bodyOffset(copy, source)
+                    copy.CFrame = source.CFrame * offset
+                    links[#links + 1] = {source = source, copy = copy, group = "body", offset = offset, body = true}
+                    if copy.Name ~= "HumanoidRootPart" then hide(source, "body") end
+                    for _, attachment in ipairs(copy:GetChildren()) do
+                        if attachment:IsA("Attachment") then
+                            attachments[attachment.Name] = {source = source, offset = offset, localCF = attachment.CFrame}
+                        end
+                    end
+                else copy:Destroy() end
+            end
+        end
+        for _, accessory in ipairs(model:GetChildren()) do
+            if accessory:IsA("Accessory") then
+                local handle = accessory:FindFirstChild("Handle")
+                local attachment = handle and handle:FindFirstChildOfClass("Attachment")
+                local anchor = attachment and attachments[attachment.Name]
+                if handle and handle:IsA("BasePart") and anchor then
+                    local offset = anchor.offset * anchor.localCF * attachment.CFrame:Inverse()
+                    handle.CFrame = anchor.source.CFrame * offset
+                    links[#links + 1] = {source = anchor.source, copy = handle, group = "body", offset = offset, effect = true}
+                elseif handle and handle:IsA("BasePart") and templateRoot and templateRoot:IsA("BasePart") then
+                    local original = template:FindFirstChild(firstSource.Name)
+                    local originalHandle = template:FindFirstChild(accessory.Name)
+                    originalHandle = originalHandle and originalHandle:FindFirstChild("Handle")
+                    local offset = original and originalHandle and original.CFrame:ToObjectSpace(originalHandle.CFrame) or CFrame.identity
+                    handle.CFrame = firstSource.CFrame * offset
+                    links[#links + 1] = {source = firstSource, copy = handle, group = "body", offset = offset, effect = true}
+                else
+                    warnAsset(accessory.Name, "附件连接点缺失")
+                    accessory:Destroy()
+                end
+            end
+        end
+        -- Keep the cloned Humanoid for classic clothing rendering; strip all executable/physics drivers.
+        for _, node in ipairs(model:GetDescendants()) do
+            for _, tag in ipairs(node:GetTags()) do node:RemoveTag(tag) end
+            if node:IsA("LuaSourceContainer") or node:IsA("JointInstance") or node:IsA("Constraint")
+                or node:IsA("WeldConstraint") or node:IsA("BodyMover") or node:IsA("Animator")
+                or node:IsA("ObjectValue") or node:IsA("Sound") then
+                node:Destroy()
+            elseif node:IsA("BasePart") then
+                node.Anchored, node.CanCollide, node.CanTouch, node.CanQuery = true, false, false, false
+                node.Massless, node.CastShadow, node.LocalTransparencyModifier = true, false, 0
+            elseif node:IsA("ParticleEmitter") then
+                effectNodes[#effectNodes + 1] = {object = node, group = "body", enabled = node.Enabled}
+            end
+        end
+        if not appearanceHumanoid then appearanceHumanoid = Instance.new("Humanoid"); appearanceHumanoid.Parent = model end
+        appearanceHumanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+        appearanceHumanoid.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+        appearanceHumanoid.BreakJointsOnDeath, appearanceHumanoid.RequiresNeck = false, false
+        pcall(function() appearanceHumanoid.EvaluateStateMachine = false end)
+        applySecret(model)
+        model.Name, model.Parent = "CityLocalAgent", folder
+        Cosmetic.applications += 1
+    end
+
     local function buildBody(character)
+        if Cosmetic.profile == "Agent" then buildAgentBody(character); return end
         clearGroup("body")
         if bodyModel then bodyModel:Destroy() end
         bodyModel = Instance.new("Model")
@@ -6263,6 +6629,11 @@ do
         if gunModel then gunModel:Destroy() end
         gunModel, gunSource = nil, source
         if not source or not profiles[Cosmetic.profile].skin then return end
+        if Cosmetic.profile == "Agent" then
+            nextGunRetry = os.clock() + 2
+            buildAgentGun(source)
+            return
+        end
         gunModel = Instance.new("Model")
         gunModel.Name, gunModel.Parent = "CityMoonWeapon", folder
         local reverse = {}
@@ -6305,8 +6676,11 @@ do
     end
     local function localShot()
         if not Cosmetic.enabled or not folder or not shotTool or shotTool.Parent ~= LocalPlayer.Character then return end
+        if not Cosmetic.shotEffects and not Cosmetic.shotSounds then return end
+        if not moonStyle and not moonSound then return end
         local handle = poignee.Of(shotTool)
-        local muzzle = handle and handle:FindFirstChild("Muzzle")
+        local muzzle = gunModel and gunModel:FindFirstChild("Muzzle", true)
+            or (handle and handle:FindFirstChild("Muzzle"))
         local camera = workspace.CurrentCamera
         if not camera or not muzzle or not muzzle:IsA("Attachment") then return end
         Cosmetic.shots = Cosmetic.shots + 1
@@ -6317,23 +6691,32 @@ do
         params.FilterDescendantsInstances = {LocalPlayer.Character, folder, camera, workspace:FindFirstChild("FX")}
         params.IgnoreWater = true
         local hit = workspace:Raycast(ray.Origin, ray.Direction * 1500, params)
-        effects.Tracer(origin, hit and hit.Position or ray.Origin + ray.Direction * 1500, false, nil,
-            profiles[Cosmetic.profile].color, moonStyle)
+        local destination = hit and hit.Position or ray.Origin + ray.Direction * 1500
+        if Cosmetic.shotEffects then
+            local custom = Cosmetic.profile == "Agent" and agentTracer(origin, destination)
+            if not custom and moonStyle then
+                effects.Tracer(origin, destination, false, nil, profiles[Cosmetic.profile].color, moonStyle)
+            end
+        end
         local holder = Instance.new("Part")
         holder.Name, holder.Size, holder.Transparency = "CityMoonShot", Vector3.one * 0.05, 1
         holder.Anchored, holder.CanCollide, holder.CanTouch, holder.CanQuery = true, false, false, false
         holder.CFrame, holder.Parent = muzzle.WorldCFrame * CFrame.Angles(-math.pi / 2, 0, 0), folder
         Debris:AddItem(holder, 3)
-        if moonStyle.flash then
+        if Cosmetic.shotEffects and moonStyle and moonStyle.flash then
             local flash = moonStyle.flash:Clone()
+            makeVisualOnly(flash)
+            applySecret(flash)
             flash.Parent = holder
             for _, item in ipairs(flash:GetDescendants()) do
                 if item:IsA("ParticleEmitter") then item:Emit(tonumber(item:GetAttribute("EmitCount")) or 3) end
             end
         end
+        if not moonSound or not Cosmetic.shotSounds then return end
         local sound = Instance.new("Sound")
         sound.SoundId = "rbxassetid://" .. tostring(moonSound.Sound)
-        sound.Volume, sound.PlaybackSpeed = moonSound.Volume or 1, moonSound.Speed or 1
+        local variance = tonumber(moonSound.PitchVar) or 0
+        sound.Volume, sound.PlaybackSpeed = moonSound.Volume or 1, (moonSound.Speed or 1) * (1 + (math.random() * 2 - 1) * variance)
         sound.RollOffMaxDistance, sound.Parent = 120, holder
         sound:Play()
     end
@@ -6456,50 +6839,90 @@ do
         previewHandle=nil
         if previewGui then previewGui:Destroy();previewGui=nil end
     end
+    local activeKillModels = {}
     local function playKillEffect(position, victim)
         if not folder then return end
-        local id=Cosmetic.profile
-        local defs=(require :: any)(Replicated:FindFirstChild("KillEffects"))
-        local config=defs.Effects[id]
-        local source=Replicated:FindFirstChild("KillFX"):FindFirstChild(id)
-        assert(source and config,"击杀特效资源未就绪")
-        local copy=source:Clone()
-        local root=copy:IsA("BasePart") and copy or copy.PrimaryPart
-        local old=root.CFrame
-        local camera=workspace.CurrentCamera
-        local scale=defs.ScaleFor((camera.CFrame.Position-position).Magnitude,config)
-        local target=CFrame.new(position+(config.Offset or Vector3.zero)*scale)*old.Rotation
-        local nodes=copy:GetDescendants();table.insert(nodes,1,copy)
-        for _,v in ipairs(nodes) do
-            if v:IsA("BasePart") then
-                v.Anchored,v.CanCollide,v.CanTouch,v.CanQuery=true,false,false,false
-                v.CFrame=target*old:ToObjectSpace(v.CFrame)
-            elseif v:IsA("LuaSourceContainer") then v:Destroy()
-            elseif v:IsA("ParticleEmitter") then v:SetAttribute("FXOn",v.Enabled);v.Enabled=false end
+        local id = Cosmetic.profile
+        local defs = optionalModule(Replicated, "KillEffects")
+        local config = defs and defs.Effects and defs.Effects[id]
+        assert(config, "击杀特效目录不存在：" .. id)
+        local source = findPath(Replicated:FindFirstChild("FX"), config.Template)
+        if not source then
+            local old = Replicated:FindFirstChild("KillFX")
+            source = old and old:FindFirstChild(id)
         end
-        defs.Scale(root,scale)
-        copy.Name,copy.Parent="CityKill_"..id,folder
-        local sound=Instance.new("Sound")
-        sound.SoundId="rbxassetid://"..tostring(config.Sound)
-        sound.Volume,sound.TimePosition,sound.Parent=config.Volume or 1,config.SoundStart or 0,root
-        sound:Play()
-        local duration=3
-        if config.Cadeaux then
-            duration=(require :: any)(Replicated:FindFirstChild("KillFXCadeaux")).Jouer(copy,scale,nil)+0.5
-        else
-            for _,v in ipairs(copy:GetDescendants()) do
-                if v:IsA("ParticleEmitter") and v:GetAttribute("FXOn") then
-                    local delay=tonumber(v:GetAttribute("EmitDelay")) or 0
-                    duration=math.max(duration,delay+v.Lifetime.Max+0.3)
-                    task.delay(delay,function()
-                        if v.Parent then v:Emit(tonumber(v:GetAttribute("EmitCount")) or 10) end
-                    end)
-                end
+        assert(source, "击杀模板尚未复制：" .. tostring(config.Template))
+        local copy = source:Clone()
+        local root = copy:IsA("BasePart") and copy or (copy:IsA("Model") and copy.PrimaryPart)
+            or copy:FindFirstChildWhichIsA("BasePart", true)
+        if not root then copy:Destroy(); error("击杀模板无根部件") end
+        local camera = workspace.CurrentCamera
+        local distance = camera and (camera.CFrame.Position - position).Magnitude or 0
+        local scale = defs.ScaleFor(distance, config)
+        local old = root.CFrame
+        local target = CFrame.new(position + (config.Offset or Vector3.zero) * scale) * old.Rotation
+        local nodes = copy:GetDescendants()
+        table.insert(nodes, 1, copy)
+        local emitters = {}
+        local offsets = {}
+        for _, node in ipairs(nodes) do
+            for _, tag in ipairs(node:GetTags()) do node:RemoveTag(tag) end
+            if node:IsA("BasePart") then
+                offsets[node] = old:ToObjectSpace(node.CFrame)
+                node.Anchored, node.CanCollide, node.CanTouch, node.CanQuery, node.CastShadow = true, false, false, false, false
+            elseif node:IsA("LuaSourceContainer") or node:IsA("JointInstance") or node:IsA("Constraint")
+                or node:IsA("WeldConstraint") or node:IsA("BodyMover") or node:IsA("Sound") then
+                node:Destroy()
             end
         end
-        Debris:AddItem(copy,math.min(20,math.max(duration,5)))
-        Cosmetic.killPreviews=(Cosmetic.killPreviews or 0)+1
-        if id=="Skeleton" and victim then skeletonTransform(victim) end
+        for _, node in ipairs(nodes) do
+            if node:IsA("BasePart") then
+                local offset = offsets[node]
+                node.Size = node.Size * scale
+                node.CFrame = target * (offset.Rotation + offset.Position * scale)
+            elseif node:IsA("Attachment") then node.Position = node.Position * scale
+            elseif node:IsA("ParticleEmitter") then
+                local points = {}
+                for i, point in ipairs(node.Size.Keypoints) do
+                    points[i] = NumberSequenceKeypoint.new(point.Time, point.Value * scale, point.Envelope * scale)
+                end
+                node.Size = NumberSequence.new(points)
+                node.Speed = NumberRange.new(node.Speed.Min * scale, node.Speed.Max * scale)
+                node.Acceleration = node.Acceleration * scale
+                emitters[#emitters + 1] = {node = node, enabled = node.Enabled}
+                node.Enabled = false
+            elseif node:IsA("Beam") then node.Width0 *= scale; node.Width1 *= scale
+            elseif node:IsA("Light") then node.Range = math.min(60, node.Range * scale) end
+        end
+        applySecret(copy)
+        copy.Name, copy.Parent = "UrbanKill_" .. id, folder
+        while #activeKillModels >= 6 do local oldModel = table.remove(activeKillModels, 1); if oldModel.Parent then oldModel:Destroy() end end
+        activeKillModels[#activeKillModels + 1] = copy
+        if config.Sound and Cosmetic.shotSounds then
+            local sound = Instance.new("Sound")
+            sound.SoundId = "rbxassetid://" .. tostring(config.Sound)
+            local factor = type(defs.SoundVolumeFor) == "function" and defs.SoundVolumeFor(distance, false, config) or 1
+            sound.Volume, sound.TimePosition = (config.Volume or 1) * factor, config.SoundStart or 0
+            sound.RollOffMinDistance, sound.RollOffMaxDistance = config.SoundNear or 20, config.SoundFar or 250
+            sound.Parent = root
+            sound:Play()
+        end
+        local duration = 3
+        for _, entry in ipairs(emitters) do
+            local node = entry.node
+            local delay = math.clamp(tonumber(node:GetAttribute("EmitDelay")) or 0, 0, 8)
+            local count = tonumber(node:GetAttribute("EmitCount"))
+            if count == nil then count = entry.enabled and 10 or 0 end
+            duration = math.max(duration, delay + node.Lifetime.Max + 0.3)
+            if count > 0 then
+                task.delay(delay, function()
+                    if copy.Parent and node.Parent then node:Emit(math.clamp(math.floor(count), 0, 200)) end
+                end)
+            end
+        end
+        Debris:AddItem(copy, math.clamp(duration, 5, 20))
+        Cosmetic.killPreviews = (Cosmetic.killPreviews or 0) + 1
+        if id == "Skeleton" and victim then skeletonTransform(victim) end
     end
     function Cosmetic.previewKill()
         assert(Cosmetic.enabled,"请先开启本地美化")
@@ -6519,73 +6942,86 @@ do
             end
         end
     end
-    function Cosmetic.previewScreen()
+    function Cosmetic.previewScreen(context)
         closePreview()
-        local messages=(require :: any)(Replicated:FindFirstChild("KillMessages"))
-        local messageId=profiles[Cosmetic.profile].message
-        local entry=messages.ById[messageId]
-        local source=game:GetService("StarterGui"):FindFirstChild("DeathScreen")
-        assert(entry and source and source:FindFirstChild("Bandeau"),"击杀屏幕资源未就绪")
-        previewGui=Instance.new("ScreenGui")
-        previewGui.Name,previewGui.ResetOnSpawn,previewGui.IgnoreGuiInset="CityPackPreview",false,true
-        previewGui.DisplayOrder=120
-        previewGui.Parent=LocalPlayer:WaitForChild("PlayerGui")
-        local root=source.Bandeau:Clone()
-        for _,v in ipairs(root:GetDescendants()) do if v:IsA("LuaSourceContainer") then v:Destroy() end end
-        root.AnchorPoint,root.Position,root.Size=Vector2.new(0.5,0.5),UDim2.fromScale(0.5,0.5),UDim2.fromScale(1,0.42)
-        root.Visible,root.Parent=true,previewGui
-        local textLabel=root:FindFirstChild("Text")
-        if textLabel then
-            textLabel.RichText=true
-            textLabel.Text=messages.Format(messageId,LocalPlayer.DisplayName,messages.LocalLang(),function(name)
-                return string.format('<font color="#%s">%s</font>',entry.color:ToHex(),messages.Escape(name))
-            end)
+        context = type(context) == "table" and context or {}
+        local messages = optionalModule(Replicated, "KillMessages")
+        local messageId = profiles[Cosmetic.profile].message
+        local entry = messages and messages.ById and messages.ById[messageId]
+        assert(entry, "击杀屏幕目录缺失：" .. tostring(messageId))
+        local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        local source = game:GetService("StarterGui"):FindFirstChild("DeathScreen")
+            or (playerGui and playerGui:FindFirstChild("DeathScreen"))
+        assert(source and source:FindFirstChild("Bandeau"), "DeathScreen.Bandeau 尚未复制")
+        previewGui = Instance.new("ScreenGui")
+        previewGui.Name, previewGui.ResetOnSpawn, previewGui.IgnoreGuiInset = "UrbanPackPreview", false, true
+        previewGui.DisplayOrder, previewGui.Parent = 120, playerGui
+        local root = source.Bandeau:Clone()
+        for _, node in ipairs(root:GetDescendants()) do
+            if node:IsA("LuaSourceContainer") then node:Destroy()
+            elseif node:IsA("Sound") then node:Stop() end
         end
-        local theme
-        for _,v in ipairs(root.Themes:GetChildren()) do
-            if v:IsA("GuiObject") then v.Visible=v.Name==entry.theme;if v.Visible then theme=v end end
+        root.AnchorPoint, root.Position, root.Size = Vector2.new(0.5, 0.5), UDim2.fromScale(0.5, 0.5), UDim2.fromScale(1, 0.42)
+        root.Visible, root.Parent = true, previewGui
+        local killer = context.killer or LocalPlayer.DisplayName
+        local textLabel = root:FindFirstChild("Text")
+        local formatted = messages.Format(messageId, killer, messages.LocalLang(), function(name)
+            return string.format('<font color="#%s">%s</font>', entry.color:ToHex(), messages.Escape(name))
+        end)
+        if textLabel then textLabel.RichText, textLabel.Text = true, formatted end
+        local themes = root:FindFirstChild("Themes")
+        local theme = themes and themes:FindFirstChild(entry.theme)
+        assert(theme, "屏幕主题缺失：" .. tostring(entry.theme))
+        for _, node in ipairs(themes:GetChildren()) do if node:IsA("GuiObject") then node.Visible = node == theme end end
+        for _, node in ipairs(root:GetChildren()) do
+            if node:IsA("GuiObject") and node.Name:sub(1, 5) == "Liser" then node.BackgroundColor3 = entry.color end
         end
-        for _,v in ipairs(root:GetChildren()) do
-            if v:IsA("GuiObject") and v.Name:sub(1,5)=="Liser" then v.BackgroundColor3=entry.color end
+        local dossier = theme:FindFirstChild("Dossier", true)
+        local dossierMode = dossier ~= nil and (entry.theme == "Agent" or theme:GetAttribute("Dossier"))
+        if dossierMode then
+            local animator = optionalModule(Replicated, "DossierKillScreen")
+            assert(animator and type(animator.Play) == "function", "DossierKillScreen.Play 不可用")
+            dossier.Parent, dossier.AnchorPoint = previewGui, Vector2.new(0.5, 0.5)
+            dossier.Position, dossier.Size, dossier.Visible = UDim2.fromScale(0.5, 0.5), UDim2.fromScale(0.96, 0.94), true
+            root.Visible = false
+            previewHandle = animator.Play(dossier, {
+                victim = context.victim or LocalPlayer.DisplayName,
+                victimId = context.victimId or LocalPlayer.UserId,
+                accountAge = context.accountAge or LocalPlayer.AccountAge,
+                killer = killer, weapon = context.weapon or weaponId(gunSource), sons = Cosmetic.shotSounds,
+                typed = messages.Format(messages.DEFAULT, killer, messages.LocalLang()), message = formatted,
+            })
+            Cosmetic.assetStatus.killScreen = "BlewCover / DossierKillScreen 已播放"
         end
-        assert(theme,"击杀屏幕主题缺失")
-        if theme:GetAttribute("Dossier") then
-            local dossier=theme:FindFirstChild("Dossier")
-            local animator=(require :: any)(Replicated:FindFirstChild(tostring(theme:GetAttribute("Anim") or "DossierKillScreen")))
-            dossier.Parent,dossier.AnchorPoint=previewGui,Vector2.new(0.5,0.5)
-            dossier.Position,dossier.Size=UDim2.fromScale(0.5,0.5),UDim2.fromScale(0.96,0.96)
-            root.Visible=false
-            previewHandle=animator.Play(dossier,{victim="Preview",victimId=1,sons=true,weapon="M4",
-                accountAge=1460,killer=LocalPlayer.DisplayName,typed=messages.Format(messages.DEFAULT,LocalPlayer.DisplayName,messages.LocalLang()),message=textLabel and textLabel.Text or ""})
-        end
-        local animated={}
-        for i,v in ipairs(theme:GetDescendants()) do
-            if v:IsA("ImageLabel") or v:IsA("ImageButton") then
-                animated[#animated+1]={object=v,rotation=v.Rotation,position=v.Position,alpha=v.ImageTransparency,
-                    spin=tonumber(v:GetAttribute("Spin")) or 0,rise=tonumber(v:GetAttribute("Rise")) or 0,
-                    twinkle=v:GetAttribute("Twinkle"),phase=i*0.71}
-            elseif v:IsA("Sound") then
-                task.delay(tonumber(v:GetAttribute("Delai")) or 0,function() if v.Parent then v:Play() end end)
-            end
-        end
-        local elapsed=0
-        previewConnection=RunService.RenderStepped:Connect(function(dt)
-            elapsed+=dt
-            for _,a in ipairs(animated) do
-                local v=a.object
-                if v.Parent then
-                    v.Rotation=a.rotation+elapsed*a.spin
-                    if a.twinkle then v.ImageTransparency=a.alpha+(1-a.alpha)*(math.sin(elapsed*2+a.phase)*0.5+0.5) end
-                    if a.rise>0 then v.Position=UDim2.new(a.position.X.Scale,a.position.X.Offset,1.3-(elapsed*a.rise+a.phase)%1*1.6,0) end
+        local animated = {}
+        if not dossierMode then
+            for index, node in ipairs(theme:GetDescendants()) do
+                if node:IsA("ImageLabel") or node:IsA("ImageButton") then
+                    animated[#animated + 1] = {object = node, rotation = node.Rotation, position = node.Position,
+                        alpha = node.ImageTransparency, spin = tonumber(node:GetAttribute("Spin")) or 0,
+                        rise = tonumber(node:GetAttribute("Rise")) or 0, twinkle = node:GetAttribute("Twinkle"), phase = index * 0.71}
+                elseif node:IsA("Sound") and Cosmetic.shotSounds then
+                    task.delay(tonumber(node:GetAttribute("Delai")) or 0, function() if node.Parent then node:Play() end end)
                 end
             end
-            if elapsed>8 then closePreview() end
+        end
+        local elapsed = 0
+        previewConnection = RunService.RenderStepped:Connect(function(dt)
+            elapsed += dt
+            for _, entry in ipairs(animated) do
+                local node = entry.object
+                if node.Parent then
+                    node.Rotation = entry.rotation + elapsed * entry.spin
+                    if entry.twinkle then node.ImageTransparency = entry.alpha + (1 - entry.alpha) * (math.sin(elapsed * 2 + entry.phase) * 0.5 + 0.5) end
+                    if entry.rise > 0 then node.Position = UDim2.new(entry.position.X.Scale, entry.position.X.Offset, 1.3 - (elapsed * entry.rise + entry.phase) % 1 * 1.6, 0) end
+                end
+            end
+            if elapsed > 8 then closePreview() end
         end)
-        local close=Instance.new("TextButton")
-        close.Name,close.Text,close.TextSize="Close","关闭预览",18
-        close.Size,close.Position=UDim2.fromOffset(120,44),UDim2.new(1,-132,0,16)
-        close.BackgroundColor3,close.TextColor3=Color3.fromRGB(22,27,38),Color3.new(1,1,1)
-        close.ZIndex,close.Parent=100,previewGui
+        local close = Instance.new("TextButton")
+        close.Name, close.Text, close.TextSize = "Close", "关闭预览", 16
+        close.Size, close.Position = UDim2.fromOffset(112, 40), UDim2.new(1, -124, 0, 12)
+        close.BackgroundColor3, close.TextColor3, close.ZIndex, close.Parent = Color3.fromRGB(22, 27, 38), Color3.new(1, 1, 1), 100, previewGui
         close.Activated:Connect(closePreview)
     end
     local function showFeed(victimName)
@@ -6597,7 +7033,7 @@ do
         if not template or not styles then return end
         local lineModule=(require :: any)(Replicated:FindFirstChild("KillFeedLine"))
         local messages=(require :: any)(Replicated:FindFirstChild("KillMessages"))
-        local style=Cosmetic.profile=="Skeleton" and styles:FindFirstChild("Skeleton") or nil
+        local style=styles:FindFirstChild(Cosmetic.profile)
         local line=lineModule.Build(template,messages.Escape(LocalPlayer.DisplayName),messages.Escape(victimName),style)
         line.row.Name,line.row.Parent,line.row.Visible="CityLocalFeed",holder,true
         line.fit()
@@ -6620,13 +7056,20 @@ do
             local victim=Players:GetPlayerByUserId(tonumber(data.v) or 0)
             local root=victim and victim.Character and victim.Character:FindFirstChild("HumanoidRootPart")
             if root then playKillEffect(root.Position,victim.Character) end
-            if Cosmetic.profile=="Skeleton" then showFeed(tostring(data.vn or "Player")) end
+            showFeed(tostring(data.vn or "Player"))
+            if Cosmetic.screenOnKill then
+                Cosmetic.previewScreen({victim = data.vn or "Player", victimId = tonumber(data.v),
+                    accountAge = victim and victim.AccountAge, weapon = weaponId(gunSource), killer = LocalPlayer.DisplayName})
+            end
         end)
         if not ok then Cosmetic.lastError=tostring(err) end
     end)) end
 
     local function cleanup()
         closePreview()
+        destroyTracker()
+        table.clear(activeKillModels)
+        lastGunSignature, nextGunRetry = nil, 0
         clearTransforms()
         disconnectShot()
         clearGroup("body"); clearGroup("gun")
@@ -6643,13 +7086,20 @@ do
     end
     function Cosmetic.refresh()
         if not Cosmetic.enabled or Cosmetic.stopped then return end
+        if folder and not folder.Parent then cleanup() end
         if not folder then
             folder = Instance.new("Folder")
-            folder.Name, folder.Parent = "CityCosmeticsLocal", workspace
+            folder.Name, folder.Parent = "CityCosmeticsLocal", workspace.CurrentCamera or workspace
         end
         local character = LocalPlayer.Character
-        local originalState = protectedState(character)
-        local bodyChanged = character ~= bodySource
+        local rigRoot = character and (character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("UpperTorso") or character:FindFirstChild("Torso"))
+        if character and (not rigRoot or not rigRoot:IsA("BasePart") or not character:FindFirstChildOfClass("Humanoid")) then
+            if bodySource ~= character then cleanup() end
+            Cosmetic.status = "等待角色骨架加载"
+            return
+        end
+        local originalState
+        local bodyChanged = character ~= bodySource or not bodyModel or not bodyModel.Parent
         if character and not bodyChanged then
             for name, part in pairs(bodyParts) do
                 if character:FindFirstChild(name) ~= part then bodyChanged = true; break end
@@ -6660,7 +7110,7 @@ do
                 end
             end
         end
-        if character and bodyChanged then buildBody(character)
+        if character and bodyChanged then originalState = protectedState(character); buildBody(character)
         elseif not character and bodySource then
             clearGroup("body")
             if bodyModel then bodyModel:Destroy() end
@@ -6668,7 +7118,26 @@ do
         end
         local visual = character and registry[character]
         if visual and not visual.Parent then visual = nil end
-        if visual ~= gunSource then buildGun(visual) end
+        local currentTool = character and character:FindFirstChildOfClass("Tool")
+        local signature = weaponId(visual) .. "|" .. tostring(currentTool and currentTool:GetAttribute("Mods") or "")
+        local retryAgent = Cosmetic.profile == "Agent" and weaponId(visual) == "G36" and not gunModel and os.clock() >= nextGunRetry
+        if visual ~= gunSource or signature ~= lastGunSignature or (gunModel and not gunModel.Parent) or retryAgent then
+            originalState = originalState or protectedState(character)
+            lastGunSignature = signature
+            local ok, err = pcall(buildGun, visual)
+            if not ok then
+                clearGroup("gun")
+                if gunModel then gunModel:Destroy() end
+                gunModel = nil
+                nextGunRetry = os.clock() + 2
+                Cosmetic.assetStatus.gunModel = "单项失败，已保留原枪：" .. tostring(err)
+            end
+        end
+        local trackerOK, trackerError = pcall(updateAgentTracker)
+        if not trackerOK then
+            destroyTracker()
+            Cosmetic.assetStatus.tracker = "进度显示暂停：" .. tostring(trackerError)
+        end
         local tool = character and character:FindFirstChildOfClass("Tool")
         if tool ~= shotTool then
             disconnectShot()
@@ -6685,20 +7154,27 @@ do
                 end
             end
         end
-        if LocalPlayer.Character == character then
+        if originalState and LocalPlayer.Character == character then
             Cosmetic.sourceUnchanged = protectedState(character) == originalState
             assert(Cosmetic.sourceUnchanged, "原角色或武器状态发生变化，已停止美化")
         end
-        Cosmetic.status = character and (profiles[Cosmetic.profile].label .. (Cosmetic.profile == "Skeleton" and (" / " .. Cosmetic.variant) or "") .. " 本地显示已应用") or "等待角色生成"
+        Cosmetic.status = character and (profiles[Cosmetic.profile].label .. (Cosmetic.profile == "Skeleton" and (" / " .. Cosmetic.variant) or Cosmetic.profile == "Agent" and (" / " .. Cosmetic.agentColor) or "") .. " 本地显示已应用") or "等待角色生成"
     end
+    Cosmetic.assetStatusReport = function() return Cosmetic.assetStatus end
     function Cosmetic.getDiagnostics()
         return {version = Cosmetic.version, profile = Cosmetic.profile, variant = Cosmetic.variant, enabled = Cosmetic.enabled, status = Cosmetic.status,
-            sourceUnchanged = Cosmetic.sourceUnchanged, applications = Cosmetic.applications,
+            sourceUnchanged = Cosmetic.sourceUnchanged, applications = Cosmetic.applications, agentColor = Cosmetic.agentColor, secretBlack = Cosmetic.secretBlack, assets = Cosmetic.assetStatus,
             shots = Cosmetic.shots, error = Cosmetic.lastError}
     end
     function Cosmetic.setEnabled(value)
         if Cosmetic.stopped then return end
+        if value == true then
+            local previous = CityEnv.CityActiveCosmeticOwner
+            if previous and previous ~= Cosmetic and type(previous.setEnabled) == "function" then pcall(previous.setEnabled, false) end
+            CityEnv.CityActiveCosmeticOwner = Cosmetic
+        elseif CityEnv.CityActiveCosmeticOwner == Cosmetic then CityEnv.CityActiveCosmeticOwner = nil end
         Cosmetic.enabled = value == true
+        note("toggle", "cosmetic=" .. tostring(Cosmetic.enabled) .. ":" .. Cosmetic.profile)
         if not Cosmetic.enabled then cleanup(); Cosmetic.status = "已关闭"; return end
         local ok, err = pcall(function()
             local function load(name)
@@ -6710,8 +7186,11 @@ do
             end
             catalog, registry, effects, poignee = load("ModCatalog"), load("VisualRegistry"), load("Effects"), load("Poignee")
             local profile = profiles[Cosmetic.profile]
-            moonStyle, moonSound = effects.TracerStyle(Cosmetic.profile), catalog.ShotSounds[Cosmetic.profile]
-            assert(moonStyle and moonSound, "商城套装效果未就绪")
+            local styleOK, style = pcall(effects.TracerStyle, Cosmetic.profile)
+            moonStyle = styleOK and style or nil
+            moonSound = catalog.ShotSounds and catalog.ShotSounds[Cosmetic.profile]
+            if Cosmetic.profile == "Agent" then resolveAgentAssets()
+            else assert(moonStyle and moonSound, "商城套装效果未就绪") end
             if profile.skin then assert(catalog.Skins[profile.skin], "商城枪械涂装未就绪") end
             look.color, look.material, look.noHead = profile.color, Enum.Material.Neon, true
             for _,display in ipairs(Collection:GetTagged("VitrineSunMoon")) do
@@ -6724,7 +7203,7 @@ do
                     break
                 end
             end
-            if Cosmetic.profile ~= "Skeleton" then
+            if Cosmetic.profile ~= "Skeleton" and Cosmetic.profile ~= "Agent" then
                 assert(Replicated:FindFirstChild("CostumeFX") and Replicated.CostumeFX:FindFirstChild(Cosmetic.profile), "角色特效资源未就绪")
             end
             Cosmetic.lastError = nil
@@ -6734,6 +7213,7 @@ do
     end
     function Cosmetic.stop()
         if Cosmetic.stopped then return end
+        if CityEnv.CityActiveCosmeticOwner == Cosmetic then CityEnv.CityActiveCosmeticOwner = nil end
         Cosmetic.enabled, Cosmetic.stopped = false, true
         cleanup()
         RunService:UnbindFromRenderStep("CityCosmeticsLocal")
@@ -6743,6 +7223,11 @@ do
         local enabled = Cosmetic.enabled
         cleanup()
         Cosmetic.profile, Cosmetic.variant = profile, variant or Cosmetic.variant
+        Cosmetic.assetStatus = {}
+        note("pack", profile .. ":" .. (profile == "Agent" and Cosmetic.agentColor or Cosmetic.variant))
+        if UI.agentColor then UI.agentColor:SetVisibility(profile == "Agent") end
+        if UI.agentTheme then UI.agentTheme:SetVisibility(profile == "Agent") end
+        if UI.agentTracker then UI.agentTracker:SetVisibility(profile == "Agent") end
         if UI.skeletonColor then
             if profile ~= "Skeleton" then UI.skeletonColor:SetOpen(false) end
             UI.skeletonColor:SetVisibility(profile == "Skeleton")
@@ -6750,20 +7235,35 @@ do
         Cosmetic.setEnabled(enabled)
     end
     local moonSection = cosmeticPage:Section({Name = "商城套装 / 本地显示", Side = 1})
-    moonSection:Dropdown({Name = "套装", Flag = "cityPackV3", Items = {"月亮 MOON", "太阳 SUN", "骷髅 SKELETON"}, Default = "月亮 MOON", Multi = false,
-        Callback = function(v) Cosmetic.select(v == "太阳 SUN" and "Sun" or v == "骷髅 SKELETON" and "Skeleton" or "Moon") end})
+    moonSection:Dropdown({Name = "套装", Flag = "cityPackV3", Items = {"月亮 MOON", "太阳 SUN", "骷髅 SKELETON", "SECRET AGENT PACK"}, Default = "月亮 MOON", Multi = false,
+        Callback = function(v) Cosmetic.select(v == "SECRET AGENT PACK" and "Agent" or v == "太阳 SUN" and "Sun" or v == "骷髅 SKELETON" and "Skeleton" or "Moon") end})
     UI.skeletonColor = moonSection:Dropdown({Name = "骷髅颜色", Flag = "citySkeletonColor", Items = {"Bone", "Moss", "Red", "Black", "Pearl", "Ember", "Gold"}, Default = "Bone", Multi = false,
         Callback = function(v) Cosmetic.select(Cosmetic.profile, v) end})
     UI.skeletonColor:SetVisibility(Cosmetic.profile == "Skeleton")
+    UI.agentColor = moonSection:Dropdown({Name = "特工配色", Flag = "cityAgentColorV5", Items = {"Black", "White", "Red", "Brown", "Pinstripe"}, Default = "Black", Multi = false,
+        Callback = function(v) Cosmetic.agentColor = v; if Cosmetic.profile == "Agent" then Cosmetic.select("Agent") end end})
+    UI.agentColor:SetVisibility(Cosmetic.profile == "Agent")
+    UI.agentTheme = moonSection:Toggle({Name = "特工暗色特效", Flag = "cityAgentSecretV6", Default = false,
+        Callback = function(v) Cosmetic.secretBlack = v; if Cosmetic.enabled and Cosmetic.profile == "Agent" then Cosmetic.select("Agent") end end})
+    UI.agentTracker = moonSection:Toggle({Name = "特工击杀进度（只读）", Flag = "cityAgentTrackerV6", Default = true,
+        Callback = function(v) Cosmetic.trackerEnabled = v; if not v then destroyTracker() end end})
+    UI.agentTheme:SetVisibility(Cosmetic.profile == "Agent")
+    UI.agentTracker:SetVisibility(Cosmetic.profile == "Agent")
     UI.moonToggle = moonSection:Toggle({Name = "开启本地美化", Flag = "cityPackEnabledV3", Default = false, Callback = Cosmetic.setEnabled})
     moonSection:Toggle({Name = "自身击杀本地特效", Flag = "cityLocalKillFX", Default = true, Callback = function(v) Cosmetic.killEffects = v end})
     moonSection:Label({Name = "太阳：SolarWind / 火焰 / 曳光 / 枪声"})
     moonSection:Label({Name = "骷髅：七色外观 / 曳光 / 枪声 / 播报"})
+    moonSection:Label({Name = "特工：五配色 / G36 整枪 / 原生曳光 / 档案屏幕"})
+    local audioSection = cosmeticPage:Section({Name = "特效与声音", Side = 2})
+    audioSection:Toggle({Name = "本地曳光与枪口特效", Flag = "cityLocalShotFXV6", Default = true, Callback = function(v) Cosmetic.shotEffects = v end})
+    audioSection:Toggle({Name = "套装声音", Flag = "cityLocalSoundsV6", Default = true, Callback = function(v) Cosmetic.shotSounds = v end})
+    audioSection:Toggle({Name = "击杀后展示屏幕（遮挡视野）", Flag = "cityLocalScreenV6", Default = false, Callback = function(v) Cosmetic.screenOnKill = v end})
     local moonInfo = cosmeticPage:Section({Name = "套装预览", Side = 2})
     UI.moonStatus = moonInfo:Label({Name = "状态：已关闭"})
+    UI.assetLabel = moonInfo:Label({Name = "资源：选择套装后检查"})
     local function preview(fn)
         local ok,err = pcall(fn)
-        if not ok then Cosmetic.lastError=tostring(err);Library:Notification(tostring(err),4,Library.Theme.Accent) end
+        if not ok then closePreview();Cosmetic.lastError=tostring(err);Library:Notification(tostring(err),4,Library.Theme.Accent) end
     end
     moonInfo:Button({Name = "预览击杀特效", Callback = function() preview(Cosmetic.previewKill) end})
     moonInfo:Button({Name = "预览击杀屏幕", Callback = function() preview(Cosmetic.previewScreen) end})
@@ -6781,24 +7281,40 @@ do
             local ok, err = pcall(Cosmetic.refresh)
             if not ok then handleError(err) end
         end
+        if UI.moonToggle and UI.moonToggle.Value ~= Cosmetic.enabled then UI.moonToggle:Set(Cosmetic.enabled) end
         UI.moonStatus:SetText("状态：" .. Cosmetic.status)
+        if UI.assetLabel then
+            local items = {}
+            for key, value in pairs(Cosmetic.assetStatus) do items[#items + 1] = key .. "=" .. tostring(value) end
+            table.sort(items)
+            UI.assetLabel:SetText("资源：" .. (#items > 0 and table.concat(items, " / ") or "按需加载"))
+        end
     end))
+    local moveParts, moveFrames = {}, {}
     RunService:BindToRenderStep("CityCosmeticsLocal", Enum.RenderPriority.Last.Value - 1, function(dt)
         if not Cosmetic.enabled or Cosmetic.stopped then return end
         local ok, err = pcall(function()
             local camera = workspace.CurrentCamera
+            if folder and camera and folder.Parent ~= camera then folder.Parent = camera end
             local head = bodySource and bodySource:FindFirstChild("Head")
             local near = camera and head and (camera.CFrame.Position - head.Position).Magnitude < 1.6
             local bodyHidden = near or (clientState and (clientState.Scoped or clientState.Spectating))
             local gunHidden = clientState and clientState.Scoped
+            table.clear(moveParts); table.clear(moveFrames)
             for _, link in ipairs(links) do
                 if link.source and link.source.Parent and link.copy.Parent then
-                    link.phase = (link.phase or 0) + (link.spin or 0) * math.min(dt, 0.05)
-                    link.copy.CFrame = link.source.CFrame * link.offset * CFrame.Angles(0, link.phase, 0)
-                    link.copy.LocalTransparencyModifier = (link.group == "body" and bodyHidden or link.group == "gun" and gunHidden) and 1 or 0
+                    local cf = link.source.CFrame * link.offset
+                    if link.spin and link.spin ~= 0 then
+                        link.phase = (link.phase or 0) + link.spin * math.min(dt, 0.05)
+                        cf = cf * CFrame.Angles(0, link.phase, 0)
+                    end
+                    moveParts[#moveParts + 1], moveFrames[#moveFrames + 1] = link.copy, cf
+                    local alpha = (link.group == "body" and bodyHidden or link.group == "gun" and gunHidden) and 1 or 0
+                    if link.copy.LocalTransparencyModifier ~= alpha then link.copy.LocalTransparencyModifier = alpha end
                     if not link.effect then hide(link.source, link.group) end
                 end
             end
+            if #moveParts > 0 then workspace:BulkMoveTo(moveParts, moveFrames, Enum.BulkMoveMode.FireCFrameChanged) end
             for part, state in pairs(hidden) do if part.Parent then hide(part, state.group) end end
             for _, node in ipairs(effectNodes) do
                 if node.object.Parent then node.object.Enabled = node.enabled and not (node.group == "body" and bodyHidden or node.group == "gun" and gunHidden) end
@@ -6809,15 +7325,19 @@ do
 end
 
 
-local visualSection = page:Section({Name = "环境", Side = 1})
+controls:Button({Name = "保存功能时间线", Callback = function() Combat.persistAudit(); Library:Notification(Combat.auditPath or "等待本地写入结果", 4, Library.Theme.Accent) end})
+controls:Label({Name = "新版运行日志：CityAudit 中按会话保存"})
+local visualSection = settingsPage:Section({Name = "环境显示", Side = 1})
 UI.nightToggle = visualSection:Toggle({Name = "夜视", Flag = "cityNightVision", Default = false,
     Callback = Combat.setNightVision})
-local statusSection = settingsPage:Section({Name = "运行状态", Side = 1})
+local statusSection = overviewPage:Section({Name = "运行状态", Side = 1})
 UI.deviceLabel = statusSection:Label({Name = "设备：检测中"})
 UI.triggerLabel = statusSection:Label({Name = "触发：待机"})
 UI.espLabel = statusSection:Label({Name = "ESP：准备中"})
 UI.adapterLabel = statusSection:Label({Name = "武器适配：未开启"})
 UI.errorLabel = statusSection:Label({Name = "最近错误：无"})
+UI.targetLabel = statusSection:Label({Name = "选敌：等待触发"})
+statusSection:Label({Name = "已删除无后座与无散布；旧配置不再加载这两项"})
 local appearance = settingsPage:Section({Name = "外观与布局", Side = 2})
 UI.panelScale = 1
 local panelScale = Library:Create("UIScale", {Parent = Window.Items.Outline.Instance, Scale = 1})
@@ -6835,14 +7355,15 @@ local function fitPanel(viewOverride)
     local camera = workspace.CurrentCamera
     if not camera or UI.stopped then return end
     local view = typeof(viewOverride) == "Vector2" and viewOverride or camera.ViewportSize
-    local scale = math.clamp(UI.panelScale, 0.8, 1.2)
+    local scale = math.clamp(UI.panelScale, 0.65, 1.2)
+    if view.Y < 500 then scale = math.min(scale, math.clamp(view.Y / 470, 0.65, 1)) end
     local width = math.min(740, math.max(180, view.X - 24) / scale)
-    local height = math.min(590, math.max(160, view.Y - 56) / scale)
+    local height = math.min(620, math.max(160, view.Y - 32) / scale)
     panelScale.Instance.Scale = scale
     local outline = Window.Items.Outline.Instance
     outline.AnchorPoint = Vector2.new(0.5, 0.5)
     outline.Position, outline.Size = UDim2.fromScale(0.5, 0.5), UDim2.fromOffset(width, height)
-    UI.compact = width < 570
+    UI.compact = width < 610
     for _, tab in ipairs(Window.Pages) do
         tab.Items.RightColumn.Instance.Visible = not UI.compact
         for _, item in ipairs(tab.Sections or {}) do
@@ -6851,7 +7372,7 @@ local function fitPanel(viewOverride)
     end
 end
 UI.fitPanel = fitPanel
-appearance:Slider({Name = "界面缩放", Flag = "cityPanelScale", Min = 80, Max = 120, Default = 100,
+appearance:Slider({Name = "界面缩放", Flag = "cityPanelScale", Min = 65, Max = 120, Default = 100,
     Callback = function(v) UI.panelScale = v / 100; fitPanel() end})
 appearance:Button({Name = "面板居中", Callback = fitPanel})
 appearance:Label({Name = "窄屏自动单列；各列可独立滚动"})
@@ -6863,7 +7384,7 @@ controls:Button({Name = "导出本地诊断", Callback = function()
         trigger = Combat.activationReason, aimError = Combat.lastError, espError = ESP.lastError,
         espFrameMs = ESP.frameMs, espAverageMs = ESP.averageMs, controllerVersion = Combat.controllerVersion,
         touch = Combat.touchDiagnostics,
-        recoilCalls = Combat.recoilCalls, spreadCalls = Combat.spreadCalls, spreadSeen = Combat.spreadSeen, pelletCalls = Combat.pelletCalls, events = Combat.diagnostics}
+        shakeCalls = Combat.shakeCalls, acquisition = Combat.acquisitionReason, acquisitionStats = Combat.acquisitionStats, events = Combat.diagnostics}
     local ok, err = pcall(function()
         writefile(Library.Directory .. "/city-diagnostics.json", game:GetService("HttpService"):JSONEncode(report))
     end)
@@ -6890,14 +7411,16 @@ table.insert(extraConnections, RunService.Heartbeat:Connect(function(dt)
     local device = Combat.device == "Touch" and "触屏" or "键鼠"
     UI.deviceLabel:SetText("设备：" .. device)
     UI.triggerLabel:SetText("触发：" .. (reasons[Combat.activationReason] or "待机"))
+    local rejection = {}
+    for key, count in pairs(Combat.acquisitionStats) do rejection[#rejection + 1] = key .. ":" .. count end
+    table.sort(rejection)
+    UI.targetLabel:SetText("选敌：" .. Combat.acquisitionReason .. (#rejection > 0 and (" / " .. table.concat(rejection, " ")) or ""))
     UI.espLabel:SetText(string.format("ESP：%d 人 / %d 框 / %d 名字", ESP.visible + ESP.blocked, ESP.boxCount, ESP.labels))
-    UI.adapterLabel:SetText("武器适配：" .. ((Combat.noRecoil or Combat.noShake or Combat.noSpread) and "运行中" or "未开启"))
+    UI.adapterLabel:SetText("武器适配：" .. (Combat.noShake and "镜头防抖已开启" or "未开启"))
     local message = Combat.lastError or ESP.lastError or (UI.cosmetics and UI.cosmetics.lastError)
     UI.errorLabel:SetText("最近错误：" .. (message and tostring(message):sub(1, 70) or "无"))
     headerStatus.Instance.Text = device .. "  /  " .. (Combat.enabled and "AIM ON" or "READY")
-    if UI.recoilToggle.Value ~= Combat.noRecoil then UI.recoilToggle:Set(Combat.noRecoil) end
     if UI.shakeToggle.Value ~= Combat.noShake then UI.shakeToggle:Set(Combat.noShake) end
-    if UI.spreadToggle.Value ~= Combat.noSpread then UI.spreadToggle:Set(Combat.noSpread) end
 end))
 table.insert(extraConnections, (game:GetService("GuiService") :: any).ErrorMessageChanged:Connect(function(message)
     if message and tostring(message) ~= "" then note("disconnect", message) end
@@ -6913,8 +7436,12 @@ table.insert(extraConnections, workspace:GetPropertyChangedSignal("CurrentCamera
 for _, item in ipairs({Window.Items.Outline, Window.Items.Outline2, Window.Items.Background}) do
     Library:Create("UICorner", {Parent = item.Instance, CornerRadius = UDim.new(0, 12)})
 end
+local sectionOrder = { ["运行状态"] = 1, ["快捷操作"] = 2, ["按住触发"] = 1, ["目标与跟随"] = 2, ["位置与预判"] = 3, ["镜头稳定"] = 4, ["人物绘制"] = 1, ["名字与密度"] = 2 }
 for _, tab in ipairs(Window.Pages) do
-    for _, item in ipairs(tab.Sections or {}) do styleSection(item) end
+    for index, item in ipairs(tab.Sections or {}) do
+        styleSection(item)
+        item.Items.Section.Instance.LayoutOrder = sectionOrder[item.Name] or index
+    end
     for _, column in ipairs(tab.ColumnsData) do
         column.Instance.ScrollBarThickness = 3
         column.Instance.ScrollBarImageColor3 = Library.Theme.Accent
@@ -6929,6 +7456,8 @@ function Combat.cleanupExtras()
     if viewportConnection then viewportConnection:Disconnect() end
     if Combat.cleanupTouch then Combat.cleanupTouch() end
 end
+overviewPage:Turn()
 watchCamera()
+note("lifecycle", "v5_ready")
 
-print("CITY v4 ready: frame-synced ESP, touch hold activation, conditional skeleton colors")
+print("CITY v5.1 ready: hook removals, range acquisition diagnostics, Agent pack, reorganized mobile UI")
