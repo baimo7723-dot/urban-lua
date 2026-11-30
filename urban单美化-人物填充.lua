@@ -17,7 +17,7 @@ if stateModule then
     local ok, value = pcall(require, stateModule)
     if ok and type(value) == "table" then clientState = value end
 end
-local UI: any = {stopped = false, events = {}, version = 7.3}
+local UI: any = {stopped = false, events = {}, version = 7.4}
 local extraConnections = {}
 local function listen(signal, callback)
     local connection = signal:Connect(callback)
@@ -5635,7 +5635,7 @@ local function windowSize(view)
 end
 local initialSize = windowSize(viewport)
 local Window = Fluent:CreateWindow({
-    Title = "URBAN", SubTitle = "美化与人物 · V7.3", TabWidth = viewport.X < 520 and 82 or 118,
+    Title = "URBAN", SubTitle = "美化与人物 · V7.4", TabWidth = viewport.X < 520 and 82 or 118,
     Size = initialSize, Acrylic = false, Theme = "Dark", MinimizeKey = Enum.KeyCode.RightShift,
 })
 Fluent.GUI.Name, Fluent.GUI.ResetOnSpawn = "UrbanFluent", false
@@ -5685,7 +5685,7 @@ end
 Window:SelectTab(1)
 -- Appearance lives in independent client-created models, outside the replicated character.
 do
-    local Cosmetic: any = {enabled = false, stopped = false, shotEffects = true, shotSounds = true, screenOnKill = false, assetStatus = {}, version = 7.3, profile = "Moon", variant = "Bone", killEffects = true, status = "已关闭", applications = 0, shots = 0}
+    local Cosmetic: any = {enabled = false, stopped = false, shotEffects = true, shotSounds = true, screenOnKill = false, assetStatus = {}, version = 7.4, profile = "Moon", variant = "Bone", killEffects = true, status = "已关闭", applications = 0, shots = 0}
     UI.cosmetics = Cosmetic
     local Replicated = game:GetService("ReplicatedStorage")
     local Collection = game:GetService("CollectionService")
@@ -7153,10 +7153,10 @@ do
         if ownedFolder then ownedFolder:Destroy(); ownedFolder = nil end
     end
 end
--- Optional, reversible camera adjustments for the fill edition only.
+-- Optional, reversible scope shake adjustment for the fill edition only.
 do
-    local CameraTune = {scope = false, recoil = false, stopped = false, scopeFactor = 0.90, recoilFactor = 0.85,
-        scopeCalls = 0, recoilCalls = 0, status = {}, lastError = nil}
+    local CameraTune = {scope = false, stopped = false, scopeFactor = 0.90,
+        scopeCalls = 0, status = {}, lastError = nil}
     UI.cameraTune = CameraTune
     local patches = {}
     local function restore(name)
@@ -7209,45 +7209,20 @@ do
         end)
         return applied and "开镜抖动保留 90%" or "等待 BoltAction.ScopeShake"
     end
-    local function applyRecoil()
-        if not CameraTune.recoil then restore("recoil"); return "后座调整关闭" end
-        local state, module = loadModule("ClientState")
-        local key = module and module:GetAttribute("RK")
-        if type(key) ~= "string" and state and type(state.RecoilKey) == "function" then
-            local ok, value = pcall(state.RecoilKey)
-            if ok then key = value end
-        end
-        local applied = install("recoil", state, key, function(original, ...)
-            local args = table.pack(...)
-            local x, y = args[1], args[2]
-            if CameraTune.recoil and not CameraTune.stopped and type(x) == "number" and type(y) == "number"
-                and x == x and y == y and math.abs(x) < math.huge and math.abs(y) < math.huge then
-                args[1], args[2] = x * CameraTune.recoilFactor, y * CameraTune.recoilFactor
-                CameraTune.recoilCalls += 1
-            end
-            return original(table.unpack(args, 1, args.n))
-        end)
-        return applied and "相机后座输入保留 85%" or "等待相机后座接口"
-    end
     local function refresh()
         if CameraTune.stopped then return end
         CameraTune.lastError = nil
-        for name, apply in pairs({scope = applyScope, recoil = applyRecoil}) do
-            local ok, value = pcall(apply)
-            if ok then CameraTune.status[name] = value
-            else
-                restore(name)
-                CameraTune.lastError = tostring(value)
-                CameraTune.status[name] = "接口暂不可用"
-            end
+        local ok, value = pcall(applyScope)
+        if ok then CameraTune.status.scope = value
+        else
+            restore("scope")
+            CameraTune.lastError = tostring(value)
+            CameraTune.status.scope = "接口暂不可用"
         end
     end
     local section = tabs.fill:AddSection("镜头微调")
     control(section:AddToggle("urbanScope90", {Title = "开镜抖动降低 10%", Default = false}), function(value)
         CameraTune.scope = value; refresh()
-    end)
-    control(section:AddToggle("urbanRecoil85", {Title = "后座降低 15%", Default = false}), function(value)
-        CameraTune.recoil = value; refresh()
     end)
     local status = statusLabel(tabs.fill, "镜头状态", "未开启")
     local elapsed = 0
@@ -7256,17 +7231,17 @@ do
         if elapsed < 0.5 or CameraTune.stopped then return end
         elapsed = 0
         refresh()
-        status:SetText(tostring(CameraTune.status.scope or "") .. " / " .. tostring(CameraTune.status.recoil or "")
+        status:SetText(tostring(CameraTune.status.scope or "")
             .. (CameraTune.lastError and (" / " .. CameraTune.lastError) or ""))
     end)
     function CameraTune.getDiagnostics()
-        return {scope = CameraTune.scope, recoil = CameraTune.recoil, scopeFactor = CameraTune.scopeFactor, recoilFactor = CameraTune.recoilFactor,
-            scopeCalls = CameraTune.scopeCalls, recoilCalls = CameraTune.recoilCalls, status = CameraTune.status, error = CameraTune.lastError}
+        return {scope = CameraTune.scope, scopeFactor = CameraTune.scopeFactor,
+            scopeCalls = CameraTune.scopeCalls, status = CameraTune.status, error = CameraTune.lastError}
     end
     function CameraTune.stop()
         if CameraTune.stopped then return end
-        CameraTune.stopped, CameraTune.scope, CameraTune.recoil = true, false, false
-        restore("scope"); restore("recoil")
+        CameraTune.stopped, CameraTune.scope = true, false
+        restore("scope")
     end
 end
 
@@ -7277,7 +7252,7 @@ settings:AddButton({Title = "导出本次诊断", Callback = function()
     safe(function()
         assert(type(writefile) == "function", "当前执行器不支持文件写入")
         local filename = "urban-fluent-" .. tostring(os.time()) .. ".json"
-        local report = {schema = "urban-fluent/7.3", timestamp = os.time(), placeId = game.PlaceId,
+        local report = {schema = "urban-fluent/7.4", timestamp = os.time(), placeId = game.PlaceId,
             cosmetic = UI.cosmetics and UI.cosmetics.getDiagnostics(), fill = UI.fill and UI.fill.getDiagnostics(),
             camera = UI.cameraTune and UI.cameraTune.getDiagnostics(),
             events = UI.events}

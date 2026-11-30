@@ -17,7 +17,7 @@ if stateModule then
     local ok, value = pcall(require, stateModule)
     if ok and type(value) == "table" then clientState = value end
 end
-local UI: any = {stopped = false, events = {}, version = 7.3}
+local UI: any = {stopped = false, events = {}, version = 7.4}
 local extraConnections = {}
 local function listen(signal, callback)
     local connection = signal:Connect(callback)
@@ -5635,7 +5635,7 @@ local function windowSize(view)
 end
 local initialSize = windowSize(viewport)
 local Window = Fluent:CreateWindow({
-    Title = "URBAN", SubTitle = "单美化 · V7.3", TabWidth = viewport.X < 520 and 82 or 118,
+    Title = "URBAN", SubTitle = "单美化 · V7.4", TabWidth = viewport.X < 520 and 82 or 118,
     Size = initialSize, Acrylic = false, Theme = "Dark", MinimizeKey = Enum.KeyCode.RightShift,
 })
 Fluent.GUI.Name, Fluent.GUI.ResetOnSpawn = "UrbanFluent", false
@@ -5684,7 +5684,7 @@ end
 Window:SelectTab(1)
 -- Appearance lives in independent client-created models, outside the replicated character.
 do
-    local Cosmetic: any = {enabled = false, stopped = false, shotEffects = true, shotSounds = true, screenOnKill = false, assetStatus = {}, version = 7.3, profile = "Moon", variant = "Bone", killEffects = true, status = "已关闭", applications = 0, shots = 0}
+    local Cosmetic: any = {enabled = false, stopped = false, shotEffects = true, shotSounds = true, screenOnKill = false, assetStatus = {}, version = 7.4, profile = "Moon", variant = "Bone", killEffects = true, status = "已关闭", applications = 0, shots = 0}
     UI.cosmetics = Cosmetic
     local Replicated = game:GetService("ReplicatedStorage")
     local Collection = game:GetService("CollectionService")
@@ -6869,7 +6869,7 @@ settings:AddButton({Title = "导出本次诊断", Callback = function()
     safe(function()
         assert(type(writefile) == "function", "当前执行器不支持文件写入")
         local filename = "urban-fluent-" .. tostring(os.time()) .. ".json"
-        local report = {schema = "urban-fluent/7.3", timestamp = os.time(), placeId = game.PlaceId,
+        local report = {schema = "urban-fluent/7.4", timestamp = os.time(), placeId = game.PlaceId,
             cosmetic = UI.cosmetics and UI.cosmetics.getDiagnostics(), fill = UI.fill and UI.fill.getDiagnostics(),
             events = UI.events}
         writefile(filename, game:GetService("HttpService"):JSONEncode(report))
