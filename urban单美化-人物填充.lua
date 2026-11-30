@@ -17,7 +17,7 @@ if stateModule then
     local ok, value = pcall(require, stateModule)
     if ok and type(value) == "table" then clientState = value end
 end
-local UI: any = {stopped = false, events = {}, version = 7.1}
+local UI: any = {stopped = false, events = {}, version = 7.2}
 local extraConnections = {}
 local function listen(signal, callback)
     local connection = signal:Connect(callback)
@@ -5635,7 +5635,7 @@ local function windowSize(view)
 end
 local initialSize = windowSize(viewport)
 local Window = Fluent:CreateWindow({
-    Title = "URBAN", SubTitle = "美化与人物 · V7.1", TabWidth = viewport.X < 520 and 82 or 118,
+    Title = "URBAN", SubTitle = "美化与人物 · V7.2", TabWidth = viewport.X < 520 and 82 or 118,
     Size = initialSize, Acrylic = false, Theme = "Dark", MinimizeKey = Enum.KeyCode.RightShift,
 })
 Fluent.GUI.Name, Fluent.GUI.ResetOnSpawn = "UrbanFluent", false
@@ -5685,7 +5685,7 @@ end
 Window:SelectTab(1)
 -- Appearance lives in independent client-created models, outside the replicated character.
 do
-    local Cosmetic: any = {enabled = false, stopped = false, agentColor = "Black", secretBlack = false, trackerEnabled = true, shotEffects = true, shotSounds = true, screenOnKill = false, assetStatus = {}, version = 7.1, profile = "Moon", variant = "Bone", killEffects = true, status = "已关闭", applications = 0, shots = 0}
+    local Cosmetic: any = {enabled = false, stopped = false, agentColor = "Black", secretBlack = false, trackerEnabled = true, shotEffects = true, shotSounds = true, screenOnKill = false, assetStatus = {}, version = 7.2, profile = "Moon", variant = "Bone", killEffects = true, status = "已关闭", applications = 0, shots = 0}
     UI.cosmetics = Cosmetic
     local Replicated = game:GetService("ReplicatedStorage")
     local Collection = game:GetService("CollectionService")
@@ -5954,7 +5954,6 @@ do
         local nativeTracer = fx and findPath(fx, "Tracers.Agent.Tracer")
         Cosmetic.assetStatus.tracer = nativeTracer and "Agent 双层曳光" or (moonStyle and "原生 TracerStyle" or "曳光缺失")
         Cosmetic.assetStatus.shotSound = moonSound and "Agent / 98642574363925" or "Agent 枪声目录缺失"
-        secretFX = optionalModule(Replicated, "SecretFX")
         Cosmetic.assetStatus.secretFX = "原生颜色，禁用整套染黑"
         local wardrobe = optionalModule(Replicated, "WardrobeCatalog")
         trackerSet, trackerSteps = nil, {}
@@ -6107,6 +6106,7 @@ do
         local previous = assetLoads[template]
         if previous and (previous.busy or previous.success or os.clock() - previous.at < 10) then return end
         local entry = {busy = true, success = false, at = os.clock(), failed = {}}
+        local statusTable = Cosmetic.assetStatus
         assetLoads[template] = entry
         Cosmetic.assetStatus[key] = "正在预载原生资源"
         task.spawn(function()
@@ -6114,7 +6114,7 @@ do
                 if status ~= Enum.AssetFetchStatus.Success then entry.failed[#entry.failed + 1] = tostring(id) .. "=" .. tostring(status) end
             end)
             entry.busy, entry.success = false, ok and #entry.failed == 0
-            if not Cosmetic.stopped then
+            if not Cosmetic.stopped and Cosmetic.assetStatus == statusTable then
                 Cosmetic.assetStatus[key] = entry.success and "原生资源预载完成"
                     or ("资源加载失败：" .. tostring(err or table.concat(entry.failed, "; ")))
             end
@@ -6428,6 +6428,7 @@ do
     end
     local shotConnections, soundVolumes, watchedSounds = {}, setmetatable({}, {__mode = "k"}), {}
     local lastShotAt, observedVisual = -math.huge, nil
+    local shotSession = 0
     local primaryShotSource, sourceCalibrationUntil = nil, -math.huge
     local function shotListen(signal, callback)
         local connection = signal:Connect(callback)
@@ -6589,8 +6590,10 @@ do
     local function watchSound(sound, nearOnly)
         if watchedSounds[sound] then return end
         local connections = {}
+        local session = shotSession
         watchedSounds[sound] = connections
         local function played()
+            if session ~= shotSession or Cosmetic.stopped then return end
             if not isShotSound(sound, nearOnly) then return end
             local definition = catalog and catalog.ShotSounds and catalog.ShotSounds[Cosmetic.profile]
             if Cosmetic.shotSounds and definition and definition.Sound and sound.Volume ~= 0 then
@@ -6607,6 +6610,7 @@ do
         if sound.IsPlaying then task.defer(played) end
     end
     local function disconnectShot()
+        shotSession += 1
         for connection in pairs(shotConnections) do connection:Disconnect() end
         table.clear(shotConnections); table.clear(watchedSounds)
         restoreShotSounds()
@@ -7069,6 +7073,7 @@ do
         end
         if character and bodyChanged then originalState = protectedState(character); buildBody(character)
         elseif not character and bodySource then
+            clearAgentWear()
             clearGroup("body")
             if bodyModel then bodyModel:Destroy() end
             bodyModel, bodySource = nil, nil
@@ -7262,7 +7267,12 @@ do
             local head = bodySource and bodySource:FindFirstChild("Head")
             local near = camera and head and (camera.CFrame.Position - head.Position).Magnitude < 1.6
             local bodyHidden = near or (clientState and (clientState.Scoped or clientState.Spectating))
-            if agentWear then for part in pairs(agentWear.parts) do if part.Parent then part.LocalTransparencyModifier = bodyHidden and 1 or 0 end end end
+            if agentWear then
+                local alpha = bodyHidden and 1 or 0
+                for part in pairs(agentWear.parts) do
+                    if part.Parent and part.LocalTransparencyModifier ~= alpha then part.LocalTransparencyModifier = alpha end
+                end
+            end
             local gunHidden = clientState and clientState.Scoped
             table.clear(moveParts); table.clear(moveFrames)
             for _, link in ipairs(links) do
@@ -7577,101 +7587,6 @@ do
         if ownedFolder then ownedFolder:Destroy(); ownedFolder = nil end
     end
 end
--- Optional, reversible camera adjustments for the fill edition only.
-do
-    local CameraTune = {scope = false, recoil = false, stopped = false, scopeFactor = 0.90, recoilFactor = 0.85,
-        scopeCalls = 0, recoilCalls = 0, status = {}, lastError = nil}
-    UI.cameraTune = CameraTune
-    local patches = {}
-    local function restore(name)
-        local patch = patches[name]
-        if not patch then return end
-        if rawget(patch.owner, patch.key) == patch.wrapper then rawset(patch.owner, patch.key, patch.original) end
-        patches[name] = nil
-    end
-    local function install(name, owner, key, behavior)
-        local patch = patches[name]
-        if patch and patch.owner == owner and patch.key == key and rawget(owner, key) == patch.wrapper then return true end
-        restore(name)
-        local original = owner and key and rawget(owner, key)
-        if type(original) ~= "function" then return false end
-        local wrapper = function(...) return behavior(original, ...) end
-        patches[name] = {owner = owner, key = key, original = original, wrapper = wrapper}
-        rawset(owner, key, wrapper)
-        return true
-    end
-    local function stateTable()
-        local module = weapons:FindFirstChild("ClientState")
-        if not module then return nil end
-        local ok, value = pcall(require, module)
-        return ok and type(value) == "table" and value or nil, module
-    end
-    local function refresh()
-        if CameraTune.stopped then return end
-        if CameraTune.scope then
-            local module = weapons:FindFirstChild("BoltAction")
-            local ok, value = pcall(function() return module and require(module) end)
-            local applied = ok and type(value) == "table" and install("scope", value, "ScopeShake", function(original, ...)
-                local results = table.pack(original(...))
-                if CameraTune.scope and not CameraTune.stopped then
-                    if typeof(results[1]) == "CFrame" then
-                        results[1] = CFrame.identity:Lerp(results[1], CameraTune.scopeFactor)
-                        CameraTune.scopeCalls += 1
-                    elseif typeof(results[1]) == "Vector3" then
-                        results[1] *= CameraTune.scopeFactor
-                        CameraTune.scopeCalls += 1
-                    end
-                end
-                return table.unpack(results, 1, results.n)
-            end)
-            CameraTune.status.scope = applied and "开镜抖动保留 90%" or "等待 BoltAction.ScopeShake"
-        else restore("scope"); CameraTune.status.scope = "开镜调整关闭" end
-        if CameraTune.recoil then
-            local state, module = stateTable()
-            local key = module and module:GetAttribute("RK")
-            if type(key) ~= "string" and state and type(state.RecoilKey) == "function" then
-                local ok, value = pcall(state.RecoilKey)
-                if ok then key = value end
-            end
-            local applied = state and type(key) == "string" and install("recoil", state, key, function(original, x, y, ...)
-                if CameraTune.recoil and not CameraTune.stopped and type(x) == "number" and type(y) == "number"
-                    and x == x and y == y then
-                    x, y = x * CameraTune.recoilFactor, y * CameraTune.recoilFactor
-                    CameraTune.recoilCalls += 1
-                end
-                return original(x, y, ...)
-            end)
-            CameraTune.status.recoil = applied and "相机后座输入保留 85%" or "等待相机后座接口"
-        else restore("recoil"); CameraTune.status.recoil = "后座调整关闭" end
-    end
-    local section = tabs.fill:AddSection("镜头微调")
-    control(section:AddToggle("urbanScope90", {Title = "开镜抖动降低 10%", Default = false}), function(value)
-        CameraTune.scope = value; refresh()
-    end)
-    control(section:AddToggle("urbanRecoil85", {Title = "后座降低 15%", Default = false}), function(value)
-        CameraTune.recoil = value; refresh()
-    end)
-    local status = statusLabel(tabs.fill, "镜头状态", "未开启")
-    local elapsed = 0
-    listen(RunService.Heartbeat, function(dt)
-        elapsed += dt
-        if elapsed < 0.5 or CameraTune.stopped then return end
-        elapsed = 0
-        local ok, err = pcall(refresh)
-        if not ok then CameraTune.lastError = tostring(err) end
-        status:SetText(tostring(CameraTune.status.scope or "") .. " / " .. tostring(CameraTune.status.recoil or "")
-            .. (CameraTune.lastError and (" / " .. CameraTune.lastError) or ""))
-    end)
-    function CameraTune.getDiagnostics()
-        return {scope = CameraTune.scope, recoil = CameraTune.recoil, scopeFactor = CameraTune.scopeFactor, recoilFactor = CameraTune.recoilFactor,
-            scopeCalls = CameraTune.scopeCalls, recoilCalls = CameraTune.recoilCalls, status = CameraTune.status, error = CameraTune.lastError}
-    end
-    function CameraTune.stop()
-        if CameraTune.stopped then return end
-        CameraTune.stopped, CameraTune.scope, CameraTune.recoil = true, false, false
-        restore("scope"); restore("recoil")
-    end
-end
 
 local settings = tabs.settings:AddSection("界面与管理")
 control(settings:AddDropdown("urbanTheme", {Title = "主题", Values = {"Dark", "Darker", "Light", "Aqua", "Rose"}, Default = "Dark", Multi = false}), function(value) Fluent:SetTheme(value) end)
@@ -7679,9 +7594,9 @@ settings:AddButton({Title = "导出本次诊断", Callback = function()
     safe(function()
         assert(type(writefile) == "function", "当前执行器不支持文件写入")
         local filename = "urban-fluent-" .. tostring(os.time()) .. ".json"
-        local report = {schema = "urban-fluent/7", timestamp = os.time(), placeId = game.PlaceId,
+        local report = {schema = "urban-fluent/7.2", timestamp = os.time(), placeId = game.PlaceId,
             cosmetic = UI.cosmetics and UI.cosmetics.getDiagnostics(), fill = UI.fill and UI.fill.getDiagnostics(),
-            camera = UI.cameraTune and UI.cameraTune.getDiagnostics(), events = UI.events}
+            events = UI.events}
         writefile(filename, game:GetService("HttpService"):JSONEncode(report))
         Library:Notification("已保存：" .. filename)
     end)
@@ -7690,7 +7605,6 @@ local originalDestroy = Fluent.Destroy
 function UI.stop()
     if UI.stopped then return end
     UI.stopped = true
-    if UI.cameraTune then pcall(UI.cameraTune.stop) end
     if UI.fill then pcall(UI.fill.stop) end
     if UI.cosmetics then pcall(UI.cosmetics.stop) end
     for _, connection in ipairs(extraConnections) do connection:Disconnect() end

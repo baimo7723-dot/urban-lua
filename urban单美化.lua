@@ -17,7 +17,7 @@ if stateModule then
     local ok, value = pcall(require, stateModule)
     if ok and type(value) == "table" then clientState = value end
 end
-local UI: any = {stopped = false, events = {}, version = 7.1}
+local UI: any = {stopped = false, events = {}, version = 7.2}
 local extraConnections = {}
 local function listen(signal, callback)
     local connection = signal:Connect(callback)
@@ -5635,7 +5635,7 @@ local function windowSize(view)
 end
 local initialSize = windowSize(viewport)
 local Window = Fluent:CreateWindow({
-    Title = "URBAN", SubTitle = "单美化 · V7.1", TabWidth = viewport.X < 520 and 82 or 118,
+    Title = "URBAN", SubTitle = "单美化 · V7.2", TabWidth = viewport.X < 520 and 82 or 118,
     Size = initialSize, Acrylic = false, Theme = "Dark", MinimizeKey = Enum.KeyCode.RightShift,
 })
 Fluent.GUI.Name, Fluent.GUI.ResetOnSpawn = "UrbanFluent", false
@@ -5684,7 +5684,7 @@ end
 Window:SelectTab(1)
 -- Appearance lives in independent client-created models, outside the replicated character.
 do
-    local Cosmetic: any = {enabled = false, stopped = false, agentColor = "Black", secretBlack = false, trackerEnabled = true, shotEffects = true, shotSounds = true, screenOnKill = false, assetStatus = {}, version = 7.1, profile = "Moon", variant = "Bone", killEffects = true, status = "已关闭", applications = 0, shots = 0}
+    local Cosmetic: any = {enabled = false, stopped = false, agentColor = "Black", secretBlack = false, trackerEnabled = true, shotEffects = true, shotSounds = true, screenOnKill = false, assetStatus = {}, version = 7.2, profile = "Moon", variant = "Bone", killEffects = true, status = "已关闭", applications = 0, shots = 0}
     UI.cosmetics = Cosmetic
     local Replicated = game:GetService("ReplicatedStorage")
     local Collection = game:GetService("CollectionService")
@@ -5953,7 +5953,6 @@ do
         local nativeTracer = fx and findPath(fx, "Tracers.Agent.Tracer")
         Cosmetic.assetStatus.tracer = nativeTracer and "Agent 双层曳光" or (moonStyle and "原生 TracerStyle" or "曳光缺失")
         Cosmetic.assetStatus.shotSound = moonSound and "Agent / 98642574363925" or "Agent 枪声目录缺失"
-        secretFX = optionalModule(Replicated, "SecretFX")
         Cosmetic.assetStatus.secretFX = "原生颜色，禁用整套染黑"
         local wardrobe = optionalModule(Replicated, "WardrobeCatalog")
         trackerSet, trackerSteps = nil, {}
@@ -6106,6 +6105,7 @@ do
         local previous = assetLoads[template]
         if previous and (previous.busy or previous.success or os.clock() - previous.at < 10) then return end
         local entry = {busy = true, success = false, at = os.clock(), failed = {}}
+        local statusTable = Cosmetic.assetStatus
         assetLoads[template] = entry
         Cosmetic.assetStatus[key] = "正在预载原生资源"
         task.spawn(function()
@@ -6113,7 +6113,7 @@ do
                 if status ~= Enum.AssetFetchStatus.Success then entry.failed[#entry.failed + 1] = tostring(id) .. "=" .. tostring(status) end
             end)
             entry.busy, entry.success = false, ok and #entry.failed == 0
-            if not Cosmetic.stopped then
+            if not Cosmetic.stopped and Cosmetic.assetStatus == statusTable then
                 Cosmetic.assetStatus[key] = entry.success and "原生资源预载完成"
                     or ("资源加载失败：" .. tostring(err or table.concat(entry.failed, "; ")))
             end
@@ -6427,6 +6427,7 @@ do
     end
     local shotConnections, soundVolumes, watchedSounds = {}, setmetatable({}, {__mode = "k"}), {}
     local lastShotAt, observedVisual = -math.huge, nil
+    local shotSession = 0
     local primaryShotSource, sourceCalibrationUntil = nil, -math.huge
     local function shotListen(signal, callback)
         local connection = signal:Connect(callback)
@@ -6588,8 +6589,10 @@ do
     local function watchSound(sound, nearOnly)
         if watchedSounds[sound] then return end
         local connections = {}
+        local session = shotSession
         watchedSounds[sound] = connections
         local function played()
+            if session ~= shotSession or Cosmetic.stopped then return end
             if not isShotSound(sound, nearOnly) then return end
             local definition = catalog and catalog.ShotSounds and catalog.ShotSounds[Cosmetic.profile]
             if Cosmetic.shotSounds and definition and definition.Sound and sound.Volume ~= 0 then
@@ -6606,6 +6609,7 @@ do
         if sound.IsPlaying then task.defer(played) end
     end
     local function disconnectShot()
+        shotSession += 1
         for connection in pairs(shotConnections) do connection:Disconnect() end
         table.clear(shotConnections); table.clear(watchedSounds)
         restoreShotSounds()
@@ -7068,6 +7072,7 @@ do
         end
         if character and bodyChanged then originalState = protectedState(character); buildBody(character)
         elseif not character and bodySource then
+            clearAgentWear()
             clearGroup("body")
             if bodyModel then bodyModel:Destroy() end
             bodyModel, bodySource = nil, nil
@@ -7261,7 +7266,12 @@ do
             local head = bodySource and bodySource:FindFirstChild("Head")
             local near = camera and head and (camera.CFrame.Position - head.Position).Magnitude < 1.6
             local bodyHidden = near or (clientState and (clientState.Scoped or clientState.Spectating))
-            if agentWear then for part in pairs(agentWear.parts) do if part.Parent then part.LocalTransparencyModifier = bodyHidden and 1 or 0 end end end
+            if agentWear then
+                local alpha = bodyHidden and 1 or 0
+                for part in pairs(agentWear.parts) do
+                    if part.Parent and part.LocalTransparencyModifier ~= alpha then part.LocalTransparencyModifier = alpha end
+                end
+            end
             local gunHidden = clientState and clientState.Scoped
             table.clear(moveParts); table.clear(moveFrames)
             for _, link in ipairs(links) do
@@ -7293,9 +7303,9 @@ settings:AddButton({Title = "导出本次诊断", Callback = function()
     safe(function()
         assert(type(writefile) == "function", "当前执行器不支持文件写入")
         local filename = "urban-fluent-" .. tostring(os.time()) .. ".json"
-        local report = {schema = "urban-fluent/7", timestamp = os.time(), placeId = game.PlaceId,
+        local report = {schema = "urban-fluent/7.2", timestamp = os.time(), placeId = game.PlaceId,
             cosmetic = UI.cosmetics and UI.cosmetics.getDiagnostics(), fill = UI.fill and UI.fill.getDiagnostics(),
-            camera = UI.cameraTune and UI.cameraTune.getDiagnostics(), events = UI.events}
+            events = UI.events}
         writefile(filename, game:GetService("HttpService"):JSONEncode(report))
         Library:Notification("已保存：" .. filename)
     end)
@@ -7304,7 +7314,6 @@ local originalDestroy = Fluent.Destroy
 function UI.stop()
     if UI.stopped then return end
     UI.stopped = true
-    if UI.cameraTune then pcall(UI.cameraTune.stop) end
     if UI.fill then pcall(UI.fill.stop) end
     if UI.cosmetics then pcall(UI.cosmetics.stop) end
     for _, connection in ipairs(extraConnections) do connection:Disconnect() end
