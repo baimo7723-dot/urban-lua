@@ -17,7 +17,7 @@ if stateModule then
     local ok, value = pcall(require, stateModule)
     if ok and type(value) == "table" then clientState = value end
 end
-local UI: any = {stopped = false, events = {}, version = 7.2}
+local UI: any = {stopped = false, events = {}, version = 7.3}
 local extraConnections = {}
 local function listen(signal, callback)
     local connection = signal:Connect(callback)
@@ -5635,7 +5635,7 @@ local function windowSize(view)
 end
 local initialSize = windowSize(viewport)
 local Window = Fluent:CreateWindow({
-    Title = "URBAN", SubTitle = "单美化 · V7.2", TabWidth = viewport.X < 520 and 82 or 118,
+    Title = "URBAN", SubTitle = "单美化 · V7.3", TabWidth = viewport.X < 520 and 82 or 118,
     Size = initialSize, Acrylic = false, Theme = "Dark", MinimizeKey = Enum.KeyCode.RightShift,
 })
 Fluent.GUI.Name, Fluent.GUI.ResetOnSpawn = "UrbanFluent", false
@@ -5684,7 +5684,7 @@ end
 Window:SelectTab(1)
 -- Appearance lives in independent client-created models, outside the replicated character.
 do
-    local Cosmetic: any = {enabled = false, stopped = false, agentColor = "Black", secretBlack = false, trackerEnabled = true, shotEffects = true, shotSounds = true, screenOnKill = false, assetStatus = {}, version = 7.2, profile = "Moon", variant = "Bone", killEffects = true, status = "已关闭", applications = 0, shots = 0}
+    local Cosmetic: any = {enabled = false, stopped = false, shotEffects = true, shotSounds = true, screenOnKill = false, assetStatus = {}, version = 7.3, profile = "Moon", variant = "Bone", killEffects = true, status = "已关闭", applications = 0, shots = 0}
     UI.cosmetics = Cosmetic
     local Replicated = game:GetService("ReplicatedStorage")
     local Collection = game:GetService("CollectionService")
@@ -5706,7 +5706,6 @@ do
         Moon = {label = "月亮", skin = "ShootingStars", message = "Eclipsed", color = Color3.fromRGB(139,154,177)},
         Sun = {label = "太阳", skin = "SolarWind", message = "Irradiated", color = Color3.fromRGB(255,174,58)},
         Skeleton = {label = "骷髅", message = "SixFeetUnder", color = Color3.fromRGB(222,222,205)},
-        Agent = {label = "SECRET AGENT PACK", skin = "SecretAgent", message = "BlewCover", color = Color3.fromRGB(230,30,40)},
     }
     local look = {color = profiles.Moon.color, material = Enum.Material.Neon, noHead = true}
     for _, display in ipairs(Collection:GetTagged("VitrineSunMoon")) do
@@ -5878,18 +5877,6 @@ do
         if ok and type(value) == "table" then return value end
         return nil
     end
-    local agentManifest = {
-        body = "Invisible", skin = "SecretAgent", weapon = "G36",
-        message = "BlewCover", kill = "Agent", tracer = "Agent", sound = "Agent",
-        killTemplate = "Death.Death_Agent",
-    }
-    local secretFX, trackerGui, trackerLabel, trackerFill, trackerAmount, trackerIcon
-    local trackerSet, trackerSteps = nil, {}
-    local function destroyTracker()
-        if trackerGui then trackerGui:Destroy() end
-        trackerGui, trackerLabel, trackerFill, trackerAmount, trackerIcon = nil, nil, nil, nil, nil
-    end
-    local function applySecret(_) end -- Keep every native color and texture unchanged.
     local function findPath(parent, value)
         if type(value) ~= "string" or value == "" then return nil end
         local node = parent
@@ -5905,198 +5892,6 @@ do
         if type(name) == "string" then return name end
         if tool then return tool.Name end
         return source and source.Name or ""
-    end
-    local function jointC1(part)
-        local rig = part:FindFirstAncestorOfClass("Model")
-        for _, node in ipairs(rig and rig:GetDescendants() or part:GetChildren()) do
-            if node:IsA("Motor6D") and node.Part1 == part then return node.Name, node.C1 end
-            if node:IsA("AnimationConstraint") then
-                local attachment = node.Attachment1
-                if attachment and attachment.Parent == part then return node.Name, attachment.CFrame end
-            end
-        end
-        return nil
-    end
-    local function bodyOffset(copy, source)
-        local name, localCF = jointC1(copy)
-        local sourceName, sourceCF = jointC1(source)
-        if name and sourceName == name and sourceCF then return sourceCF * localCF:Inverse() end
-        return CFrame.identity
-    end
-    local function resolveAgentAssets()
-        local profile = profiles.Agent
-        profile.skin, profile.message = agentManifest.skin, agentManifest.message
-        Cosmetic.assetStatus = {}
-        local skins = Replicated:FindFirstChild("AgentSkins")
-        assert(skins and skins:FindFirstChild(Cosmetic.agentColor), "当前客户端没有 Agent " .. Cosmetic.agentColor .. " 模型")
-        Cosmetic.assetStatus.body = "Invisible / " .. Cosmetic.agentColor
-        local definition = catalog.Skins and catalog.Skins[agentManifest.skin]
-        Cosmetic.assetStatus.camo = definition and "SecretAgent：仅 G36 整枪替换" or "SecretAgent 目录缺失"
-        local model
-        if definition and type(catalog.SkinVisual) == "function" then
-            local ok, result = pcall(catalog.SkinVisual, agentManifest.weapon, {Skin = agentManifest.skin})
-            if ok then model = result end
-        end
-        Cosmetic.assetStatus.gunModel = model and "G36_SecretAgent 已找到" or "G36_SecretAgent 尚未复制"
-        local messages = optionalModule(Replicated, "KillMessages")
-        Cosmetic.assetStatus.killScreen = messages and messages.ById and messages.ById[agentManifest.message]
-            and "BlewCover / Agent 档案屏幕" or "BlewCover 屏幕目录缺失"
-        local defs = optionalModule(Replicated, "KillEffects")
-        local config = defs and defs.Effects and defs.Effects.Agent
-        local source = config and findPath(Replicated:FindFirstChild("FX"), config.Template)
-        if not source then
-            local fallback = Replicated:FindFirstChild("KillFX")
-            source = fallback and fallback:FindFirstChild("Agent")
-        end
-        Cosmetic.assetStatus.killFX = source and "Agent 原生击杀资源已找到" or "Agent 击杀资源缺失"
-        local fx = Replicated:FindFirstChild("FX")
-        local nativeTracer = fx and findPath(fx, "Tracers.Agent.Tracer")
-        Cosmetic.assetStatus.tracer = nativeTracer and "Agent 双层曳光" or (moonStyle and "原生 TracerStyle" or "曳光缺失")
-        Cosmetic.assetStatus.shotSound = moonSound and "Agent / 98642574363925" or "Agent 枪声目录缺失"
-        Cosmetic.assetStatus.secretFX = "原生颜色，禁用整套染黑"
-        local wardrobe = optionalModule(Replicated, "WardrobeCatalog")
-        trackerSet, trackerSteps = nil, {}
-        if wardrobe then
-            local familyId = agentManifest.body
-            for key, entry in pairs(wardrobe.KillLockSets or {}) do
-                if type(entry) == "table" and (key == agentManifest.body or entry.skin == agentManifest.body) then
-                    trackerSet, familyId = entry, key
-                    break
-                end
-            end
-            local family = wardrobe.Families and (wardrobe.Families[familyId] or wardrobe.Families[agentManifest.body])
-            if trackerSet then
-                for _, style in ipairs(family and family.styles or {}) do
-                    local required = trackerSet.locks and tonumber(trackerSet.locks[style.id])
-                    if required then trackerSteps[#trackerSteps + 1] = {name = style.name, kills = required} end
-                end
-                table.sort(trackerSteps, function(a, b) return a.kills < b.kills end)
-            end
-        end
-        Cosmetic.assetStatus.tracker = trackerSet and type(trackerSet.stat) == "string" and "读取真实计数，不改解锁状态" or "WardrobeCatalog 进度定义缺失"
-    end
-    local function updateAgentTracker()
-        if not Cosmetic.enabled or Cosmetic.profile ~= "Agent" or not Cosmetic.trackerEnabled then destroyTracker(); return end
-        if not trackerSet or type(trackerSet.stat) ~= "string" then return end
-        if not trackerGui or not trackerGui.Parent then
-            destroyTracker()
-            local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-            local original = playerGui and playerGui:FindFirstChild("AgentTracker")
-            local template = original and original:FindFirstChild("Tracker")
-            trackerGui = Instance.new("ScreenGui")
-            trackerGui.Name, trackerGui.ResetOnSpawn, trackerGui.IgnoreGuiInset = "UrbanAgentProgress", false, true
-            trackerGui.DisplayOrder = 45
-            if template then
-                local root = template:Clone()
-                for _, node in ipairs(root:GetDescendants()) do if node:IsA("LuaSourceContainer") then node:Destroy() end end
-                root.Name, root.Visible = "Progress", true
-                if root:IsA("CanvasGroup") then root.GroupTransparency = 0 end
-                root.AnchorPoint, root.Position = Vector2.new(0, 0), UDim2.fromOffset(12, 58)
-                root.Size, root.Parent = UDim2.fromOffset(260, 84), trackerGui
-                local panel = root:FindFirstChild("Panel")
-                trackerLabel = panel and panel:FindFirstChild("Title")
-                local bar = panel and panel:FindFirstChild("Bar")
-                trackerFill, trackerAmount = bar and bar:FindFirstChild("Fill"), bar and bar:FindFirstChild("Amount")
-                local badge = panel and panel:FindFirstChild("Badge")
-                trackerIcon = badge and badge:FindFirstChild("Icon")
-            end
-            if not trackerLabel then
-                trackerGui:ClearAllChildren()
-                local panel = Instance.new("Frame")
-                panel.Name, panel.BackgroundColor3, panel.BackgroundTransparency = "Progress", Color3.fromRGB(22, 26, 33), 0.15
-                panel.Size, panel.Position, panel.Parent = UDim2.fromOffset(260, 74), UDim2.fromOffset(12, 58), trackerGui
-                trackerLabel = Instance.new("TextLabel")
-                trackerLabel.Text, trackerLabel.Font, trackerLabel.TextSize, trackerLabel.TextWrapped = "", Enum.Font.Gotham, 13, true
-                trackerLabel.TextColor3, trackerLabel.BackgroundTransparency = Color3.new(1, 1, 1), 1
-                trackerLabel.Size, trackerLabel.Position, trackerLabel.Parent = UDim2.new(1, -12, 0, 58), UDim2.fromOffset(6, 4), panel
-                trackerFill, trackerAmount, trackerIcon = nil, nil, nil
-            end
-            trackerGui.Parent = playerGui
-        end
-        local root = trackerGui:FindFirstChild("Progress")
-        if root then root.Visible = not (clientState and (clientState.WardrobeOpen or clientState.BetaReveal)) end
-        local count = tonumber(LocalPlayer:GetAttribute(trackerSet.stat))
-        if not count then
-            trackerLabel.Text = "AGENT · 真实统计尚未同步"
-            if trackerAmount then trackerAmount.Text = "等待统计" end
-            if trackerFill then trackerFill.Size = UDim2.fromScale(0, 1) end
-            return
-        end
-        count = math.max(0, count)
-        local target
-        for _, entry in ipairs(trackerSteps) do if count < entry.kills then target = entry; break end end
-        local title = target and ("AGENT · " .. tostring(target.name)) or "AGENT · 当前配色进度已完成"
-        local amount = target and string.format("%d / %d %s KILLS", count, target.kills, tostring(trackerSet.weapon or "")) or (tostring(count) .. " KILLS")
-        trackerLabel.Text = trackerAmount and title or title .. "\n" .. amount
-        if trackerAmount then trackerAmount.Text = amount end
-        if trackerFill then trackerFill.Size = UDim2.fromScale(target and math.clamp(count / math.max(1, target.kills), 0, 1) or 1, 1) end
-        if trackerIcon and trackerSet.icon then trackerIcon.Image = trackerSet.icon end
-    end
-    local function buildAgentGun(source)
-        local name = weaponId(source)
-        local equipped = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")
-        if not equipped or name ~= agentManifest.weapon then
-            Cosmetic.assetStatus.camo = "SecretAgent 仅适配 G36；当前武器 " .. name
-            return
-        end
-        local ok, template = pcall(catalog.SkinVisual, name, {Skin = agentManifest.skin})
-        if not ok or not template or not template:IsA("Model") or not template.PrimaryPart then
-            Cosmetic.assetStatus.gunModel = "G36_SecretAgent 缺失，保留原枪"
-            return
-        end
-        local anchor = source:IsA("Model") and source.PrimaryPart or source:FindFirstChildWhichIsA("BasePart", true)
-        if not anchor then Cosmetic.assetStatus.gunModel = "当前枪械显示根部件缺失"; return end
-        local copy = template:Clone()
-        gunModel = copy
-        local templateRoot = copy.PrimaryPart
-        local templateRootCF = templateRoot.CFrame
-        local visualFolder = Replicated:FindFirstChild("WeaponVisuals")
-        local baseModel = visualFolder and visualFolder:FindFirstChild(name)
-        local baseRoot = baseModel and (baseModel:IsA("Model") and baseModel.PrimaryPart or baseModel:FindFirstChildWhichIsA("BasePart", true))
-        local mods = {Skin = agentManifest.skin}
-        local tool = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")
-        local encoded = tool and tool:GetAttribute("Mods")
-        if encoded and type(catalog.Decode) == "function" then
-            local decoded, value = pcall(catalog.Decode, encoded)
-            if decoded and type(value) == "table" then mods = table.clone(value); mods.Skin = agentManifest.skin end
-        end
-        queueAssetLoad(template, "agentGunAssets")
-        copy:SetAttribute("SkinShot", true)
-        if type(catalog.Apply) == "function" then
-            local applied, err = pcall(catalog.Apply, copy, name, mods)
-            if not applied then warnAsset("attachments", tostring(err)) end
-        end
-        local unique, duplicate = {}, {}
-        for _, part in ipairs(source:GetDescendants()) do
-            if part:IsA("BasePart") then
-                if unique[part.Name] then duplicate[part.Name] = true else unique[part.Name] = part end
-            end
-        end
-        makeVisualOnly(copy)
-        local count = 0
-        for _, part in ipairs(copy:GetDescendants()) do
-            if part:IsA("BasePart") then
-                local live = not duplicate[part.Name] and unique[part.Name] or nil
-                local canonical = baseModel and baseModel:FindFirstChild(part.Name, true)
-                local relative = templateRootCF:ToObjectSpace(part.CFrame)
-                local offset
-                if live and canonical and canonical:IsA("BasePart") and baseRoot then
-                    offset = baseRoot.CFrame:ToObjectSpace(canonical.CFrame):Inverse() * relative
-                else live, offset = anchor, relative end
-                part.CFrame = live.CFrame * offset
-                links[#links + 1] = {source = live, copy = part, group = "gun", offset = offset, effect = true}
-                count += 1
-            elseif part:IsA("ParticleEmitter") then
-                effectNodes[#effectNodes + 1] = {object = part, group = "gun", enabled = part.Enabled}
-            end
-        end
-        assert(count > 0, "G36 专属模型没有部件")
-        applySecret(copy)
-        copy.Name, copy.Parent = "UrbanG36SecretAgent", folder
-        for _, part in ipairs(source:GetDescendants()) do if part:IsA("BasePart") then hide(part, "gun") end end
-        Cosmetic.assetStatus.gunModel = "G36_SecretAgent 已应用 / " .. count .. " 个部件"
-        Cosmetic.assetStatus.camo = "SecretAgent 专属模型，保留原材质贴图"
-        Cosmetic.applications += 1
     end
     local Content = game:GetService("ContentProvider")
     local assetLoads = setmetatable({}, {__mode = "k"})
@@ -6118,13 +5913,6 @@ do
                     or ("资源加载失败：" .. tostring(err or table.concat(entry.failed, "; ")))
             end
         end)
-    end
-    local function agentWeaponAllowed()
-        if Cosmetic.profile ~= "Agent" then return true end
-        local character = LocalPlayer.Character
-        local tool = character and character:FindFirstChildOfClass("Tool")
-        if not tool then return false end
-        return weaponId(gunSource) == agentManifest.weapon
     end
     local function nativeTracer(origin, destination)
         local fx = Replicated:FindFirstChild("FX")
@@ -6182,159 +5970,7 @@ do
         Cosmetic.assetStatus.tracer = Cosmetic.profile .. " 完整原生模板 / " .. #beams .. " 层"
         return true
     end
-    local agentWear
-    local function wearablePart(part)
-        -- Worn accessories must stay unanchored; anchoring would freeze their wearer.
-        part.Anchored, part.CanCollide, part.CanTouch, part.CanQuery = false, false, false, false
-        part.Massless, part.CastShadow = true, false
-    end
-    local function clearAgentWear()
-        local state = agentWear
-        if not state then return end
-        agentWear = nil
-        for _, item in ipairs(state.owned) do if item.Parent then item:Destroy() end end
-        if state.character.Parent then
-            for _, item in ipairs(state.originals:GetChildren()) do
-                item.Parent = state.character
-                if item:IsA("Accessory") then pcall(state.humanoid.AddAccessory, state.humanoid, item) end
-            end
-        end
-        state.originals:Destroy()
-    end
-    local function isAgentOwned(item)
-        return agentWear and agentWear.ownedSet[item] == true
-    end
-    local function stashAgentAppearance(state)
-        for _, item in ipairs(state.character:GetChildren()) do
-            local accessory = item:IsA("Accessory") and (not item:FindFirstChildWhichIsA("WrapLayer", true) or state.layered > 0)
-            local classic = state.classic > 0 and (item:IsA("Shirt") or item:IsA("Pants") or item:IsA("ShirtGraphic"))
-            if not state.ownedSet[item] and (accessory or classic) then
-                item.Parent = state.originals
-            end
-        end
-    end
-    local function matchingBodyAttachment(character, accessoryAttachment)
-        for _, part in ipairs(character:GetChildren()) do
-            if part:IsA("BasePart") then
-                local node = part:FindFirstChild(accessoryAttachment.Name)
-                if node and node:IsA("Attachment") then return part, node end
-            end
-        end
-    end
-    local function equipAgentAccessory(state, source)
-        local copy = source:Clone()
-        local handle = copy:FindFirstChild("Handle")
-        if not handle or not handle:IsA("BasePart") then copy:Destroy(); return false, source.Name .. " 缺少 Handle" end
-        local layer = copy:FindFirstChildWhichIsA("WrapLayer", true)
-        if layer and not state.character:FindFirstChildWhichIsA("WrapTarget", true) then
-            copy:Destroy()
-            return false, source.Name .. "：当前身体缺少分层服饰 WrapTarget"
-        end
-        for _, node in ipairs(copy:GetDescendants()) do
-            for _, tag in ipairs(node:GetTags()) do node:RemoveTag(tag) end
-            if node:IsA("BasePart") then wearablePart(node)
-            elseif node:IsA("LuaSourceContainer") or node:IsA("JointInstance") or node:IsA("Constraint")
-                or node:IsA("WeldConstraint") or node:IsA("BodyMover") or node:IsA("Sound") then node:Destroy() end
-        end
-        if layer then
-            layer.Enabled = true
-            layer.AutoSkin = Enum.WrapLayerAutoSkin.EnabledOverride
-        end
-        local attachment = handle:FindFirstChildOfClass("Attachment")
-        local part, target
-        if attachment then part, target = matchingBodyAttachment(state.character, attachment) end
-        if not part and layer then
-            local torso = state.character:FindFirstChild("UpperTorso") or state.character:FindFirstChild("Torso")
-            local sourceRig = source:FindFirstAncestorOfClass("Model")
-            local sourceTorso = sourceRig and torso and sourceRig:FindFirstChild(torso.Name)
-            local matching = torso and (torso:FindFirstChild("BodyFrontAttachment") or torso:FindFirstChildOfClass("Attachment"))
-            if sourceTorso and matching and matching:IsA("Attachment") then
-                attachment = Instance.new("Attachment")
-                attachment.Name = matching.Name
-                attachment.CFrame = handle.CFrame:ToObjectSpace(sourceTorso.CFrame * matching.CFrame)
-                attachment.Parent = handle
-                part, target = torso, matching
-            end
-        end
-        if not part then
-            copy:Destroy()
-            return false, source.Name .. "：没有可绑定的身体附件点"
-        end
-        handle.CFrame = part.CFrame * target.CFrame * attachment.CFrame:Inverse()
-        state.owned[#state.owned + 1], state.ownedSet[copy] = copy, true
-        local ok, err = pcall(state.humanoid.AddAccessory, state.humanoid, copy)
-        if not ok then
-            copy:Destroy(); state.ownedSet[copy] = nil
-            return false, source.Name .. "：" .. tostring(err)
-        end
-        local attached = false
-        for _, node in ipairs(handle:GetChildren()) do
-            if node:IsA("JointInstance") and (node.Part0 == part or node.Part1 == part) then attached = true; break end
-        end
-        if not attached then
-            local weld = Instance.new("Weld")
-            weld.Name, weld.C0, weld.C1 = "UrbanAccessoryWeld", target.CFrame, attachment.CFrame
-            weld.Part0, weld.Part1, weld.Parent = part, handle, handle
-        end
-        copy.Parent = state.character
-        for _, node in ipairs(copy:GetDescendants()) do
-            if node:IsA("BasePart") then wearablePart(node); state.parts[node] = true end
-        end
-        state.layered += layer and 1 or 0
-        return true
-    end
-    local function buildAgentBody(character)
-        clearAgentWear()
-        clearGroup("body")
-        if bodyModel then bodyModel:Destroy() end
-        local skins = Replicated:FindFirstChild("AgentSkins")
-        local template = skins and skins:FindFirstChild(Cosmetic.agentColor)
-        assert(template and template:IsA("Model"), "Agent 配色资源缺失")
-        local humanoid = character:FindFirstChildOfClass("Humanoid")
-        assert(humanoid, "等待角色 Humanoid")
-        agentWear = {character = character, humanoid = humanoid, originals = Instance.new("Folder"),
-            owned = {}, ownedSet = {}, parts = {}, failures = {}, layered = 0, classic = 0}
-        local state = agentWear
-        bodySource, bodyParts = character, {}
-        for _, part in ipairs(character:GetChildren()) do
-            if part:IsA("BasePart") and bodyNames[part.Name] then
-                bodyParts[part.Name] = part
-                local reference = template:FindFirstChild(part.Name)
-                if reference and reference:IsA("BasePart") and reference.Transparency >= 1 and part.Name ~= "HumanoidRootPart" then
-                    hide(part, "body")
-                end
-            end
-        end
-        -- No mannequin, duplicate body or anchored shell is created.
-        bodyModel = Instance.new("Folder")
-        bodyModel.Name, bodyModel.Parent = "UrbanAgentWearState", folder
-        queueAssetLoad(template, "agentClothing")
-        for _, item in ipairs(template:GetChildren()) do
-            if item:IsA("Accessory") then
-                local ok, reason = equipAgentAccessory(state, item)
-                if not ok then state.failures[#state.failures + 1] = reason end
-            elseif item:IsA("Shirt") or item:IsA("Pants") or item:IsA("ShirtGraphic") then
-                local copy = item:Clone()
-                state.owned[#state.owned + 1], state.ownedSet[copy], copy.Parent = copy, true, character
-                state.classic += 1
-            end
-        end
-        stashAgentAppearance(state)
-        Cosmetic.assetStatus.body = "原角色穿戴 / 配件与服饰 " .. #state.owned .. " / 分层服饰 " .. state.layered
-        Cosmetic.assetStatus.clothing = #state.failures > 0 and table.concat(state.failures, " / ") or "身体原动画与服饰包裹保留"
-        Cosmetic.assetStatus.physics = "穿戴部件无碰撞且非锚定；真实角色物理不改动"
-        Cosmetic.applications += 1
-    end
-    local function maintainAgentWear()
-        if not agentWear or not Cosmetic.enabled then return end
-        for part in pairs(agentWear.parts) do
-            if not part.Parent then agentWear.parts[part] = nil
-            elseif part.Anchored or part.CanCollide or part.CanTouch or part.CanQuery then wearablePart(part) end
-        end
-    end
-    table.insert(extraConnections, RunService.PreSimulation:Connect(maintainAgentWear))
     local function buildBody(character)
-        if Cosmetic.profile == "Agent" then buildAgentBody(character); return end
         clearGroup("body")
         if bodyModel then bodyModel:Destroy() end
         bodyModel = Instance.new("Model")
@@ -6378,11 +6014,6 @@ do
         if gunModel then gunModel:Destroy() end
         gunModel, gunSource = nil, source
         if not source or not profiles[Cosmetic.profile].skin then return end
-        if Cosmetic.profile == "Agent" then
-            nextGunRetry = os.clock() + 2
-            buildAgentGun(source)
-            return
-        end
         gunModel = Instance.new("Model")
         gunModel.Name = "UrbanPackWeapon"
         local reverse = {}
@@ -6488,7 +6119,6 @@ do
         for _, node in ipairs(nodes) do if node:IsA("BasePart") then offsets[node] = old:ToObjectSpace(node.CFrame) end end
         for part, offset in pairs(offsets) do part.CFrame = frame * offset end
         if copy:IsA("Attachment") then copy.CFrame = CFrame.identity end
-        applySecret(copy)
         copy.Parent = holder
         for _, node in ipairs(nodes) do
             if node:IsA("ParticleEmitter") then
@@ -6499,11 +6129,6 @@ do
     end
     local function localShot(source, preview)
         if not Cosmetic.enabled or not folder then return end
-        if not agentWeaponAllowed() then
-            restoreShotSounds()
-            Cosmetic.assetStatus.weaponGate = "特工枪械效果等待手持 G36"
-            return
-        end
         if not Cosmetic.shotEffects and not Cosmetic.shotSounds then return end
         if not preview and (not shotTool or shotTool.Parent ~= LocalPlayer.Character) then return end
         local camera = workspace.CurrentCamera
@@ -6572,7 +6197,6 @@ do
     end
     local function isShotSound(sound, nearOnly)
         if not shotTool or shotTool.Parent ~= LocalPlayer.Character or not Cosmetic.enabled then return false end
-        if not agentWeaponAllowed() then restoreShotSounds(); return false end
         if folder and sound:IsDescendantOf(folder) then return false end
         local name = sound.Name:lower()
         if name:find("reload", 1, true) or name:find("equip", 1, true) or name:find("impact", 1, true)
@@ -6707,7 +6331,7 @@ do
         table.sort(values)
         return table.concat(values, "\n")
     end
-    local previewGui, previewConnection, previewHandle
+    local previewGui, previewConnection
     local transforms = {}
     local function stopTransform(character)
         local state=transforms[character]
@@ -6786,12 +6410,6 @@ do
     end))
     local function closePreview()
         if previewConnection then previewConnection:Disconnect();previewConnection=nil end
-        if type(previewHandle)=="function" then pcall(previewHandle)
-        elseif type(previewHandle)=="table" then
-            local stop=previewHandle.Stop or previewHandle.stop or previewHandle.Destroy or previewHandle.Cleanup
-            if stop then pcall(stop,previewHandle) end
-        end
-        previewHandle=nil
         if previewGui then previewGui:Destroy();previewGui=nil end
     end
     local activeKillModels = {}
@@ -6849,7 +6467,6 @@ do
             elseif node:IsA("Beam") then node.Width0 *= scale; node.Width1 *= scale
             elseif node:IsA("Light") then node.Range = math.min(60, node.Range * scale) end
         end
-        applySecret(copy)
         copy.Name, copy.Parent = "UrbanKill_" .. id, folder
         while #activeKillModels >= 6 do local oldModel = table.remove(activeKillModels, 1); if oldModel.Parent then oldModel:Destroy() end end
         activeKillModels[#activeKillModels + 1] = copy
@@ -6931,33 +6548,14 @@ do
         for _, node in ipairs(root:GetChildren()) do
             if node:IsA("GuiObject") and node.Name:sub(1, 5) == "Liser" then node.BackgroundColor3 = entry.color end
         end
-        local dossier = theme:FindFirstChild("Dossier", true)
-        local dossierMode = dossier ~= nil and (entry.theme == "Agent" or theme:GetAttribute("Dossier"))
-        if dossierMode then
-            local animator = optionalModule(Replicated, "DossierKillScreen")
-            assert(animator and type(animator.Play) == "function", "DossierKillScreen.Play 不可用")
-            dossier.Parent, dossier.AnchorPoint = previewGui, Vector2.new(0.5, 0.5)
-            dossier.Position, dossier.Size, dossier.Visible = UDim2.fromScale(0.5, 0.5), UDim2.fromScale(0.96, 0.94), true
-            root.Visible = false
-            previewHandle = animator.Play(dossier, {
-                victim = context.victim or LocalPlayer.DisplayName,
-                victimId = context.victimId or LocalPlayer.UserId,
-                accountAge = context.accountAge or LocalPlayer.AccountAge,
-                killer = killer, weapon = context.weapon or weaponId(gunSource), sons = Cosmetic.shotSounds,
-                typed = messages.Format(messages.DEFAULT, killer, messages.LocalLang()), message = formatted,
-            })
-            Cosmetic.assetStatus.killScreen = "BlewCover / DossierKillScreen 已播放"
-        end
         local animated = {}
-        if not dossierMode then
-            for index, node in ipairs(theme:GetDescendants()) do
-                if node:IsA("ImageLabel") or node:IsA("ImageButton") then
-                    animated[#animated + 1] = {object = node, rotation = node.Rotation, position = node.Position,
-                        alpha = node.ImageTransparency, spin = tonumber(node:GetAttribute("Spin")) or 0,
-                        rise = tonumber(node:GetAttribute("Rise")) or 0, twinkle = node:GetAttribute("Twinkle"), phase = index * 0.71}
-                elseif node:IsA("Sound") and Cosmetic.shotSounds then
-                    task.delay(tonumber(node:GetAttribute("Delai")) or 0, function() if node.Parent then node:Play() end end)
-                end
+        for index, node in ipairs(theme:GetDescendants()) do
+            if node:IsA("ImageLabel") or node:IsA("ImageButton") then
+                animated[#animated + 1] = {object = node, rotation = node.Rotation, position = node.Position,
+                    alpha = node.ImageTransparency, spin = tonumber(node:GetAttribute("Spin")) or 0,
+                    rise = tonumber(node:GetAttribute("Rise")) or 0, twinkle = node:GetAttribute("Twinkle"), phase = index * 0.71}
+            elseif node:IsA("Sound") and Cosmetic.shotSounds then
+                task.delay(tonumber(node:GetAttribute("Delai")) or 0, function() if node.Parent then node:Play() end end)
             end
         end
         local elapsed = 0
@@ -7007,7 +6605,6 @@ do
     local killRemote=Replicated:FindFirstChild("Remotes") and Replicated.Remotes:FindFirstChild("KillFeed")
     if killRemote then table.insert(extraConnections,killRemote.OnClientEvent:Connect(function(data)
         if not Cosmetic.enabled or not Cosmetic.killEffects or type(data)~="table" or tonumber(data.k)~=LocalPlayer.UserId then return end
-        if not agentWeaponAllowed() then return end
         local ok,err=pcall(function()
             local victim=Players:GetPlayerByUserId(tonumber(data.v) or 0)
             local root=victim and victim.Character and victim.Character:FindFirstChild("HumanoidRootPart")
@@ -7023,10 +6620,8 @@ do
 
     local function cleanup()
         closePreview()
-        destroyTracker()
         table.clear(activeKillModels)
         lastGunSignature, nextGunRetry = nil, 0
-        clearAgentWear()
         if visualFolderConnection then visualFolderConnection:Disconnect(); visualFolderConnection = nil end
         table.clear(visualParts)
         clearTransforms()
@@ -7072,7 +6667,6 @@ do
         end
         if character and bodyChanged then originalState = protectedState(character); buildBody(character)
         elseif not character and bodySource then
-            clearAgentWear()
             clearGroup("body")
             if bodyModel then bodyModel:Destroy() end
             bodyModel, bodySource = nil, nil
@@ -7081,8 +6675,8 @@ do
         if visual and not visual.Parent then visual = nil end
         local currentTool = character and character:FindFirstChildOfClass("Tool")
         local signature = weaponId(visual) .. "|" .. tostring(currentTool and currentTool:GetAttribute("Mods") or "")
-        local retryAgent = Cosmetic.profile == "Agent" and weaponId(visual) == "G36" and not gunModel and os.clock() >= nextGunRetry
-        if visual ~= gunSource or signature ~= lastGunSignature or (gunModel and not gunModel.Parent) or retryAgent then
+        local retryGun = visual and profiles[Cosmetic.profile].skin and not gunModel and os.clock() >= nextGunRetry
+        if visual ~= gunSource or signature ~= lastGunSignature or (gunModel and not gunModel.Parent) or retryGun then
             originalState = originalState or protectedState(character)
             lastGunSignature = signature
             local ok, err = pcall(buildGun, visual)
@@ -7094,31 +6688,25 @@ do
                 Cosmetic.assetStatus.gunModel = "单项失败，已保留原枪：" .. tostring(err)
             end
         end
-        if agentWear then stashAgentAppearance(agentWear) end
-        local trackerOK, trackerError = pcall(updateAgentTracker)
-        if not trackerOK then
-            destroyTracker()
-            Cosmetic.assetStatus.tracker = "进度显示暂停：" .. tostring(trackerError)
-        end
         local tool = character and character:FindFirstChildOfClass("Tool")
         if tool ~= shotTool or visual ~= observedVisual then bindShots(tool, visual) end
         if character then
             for _, item in ipairs(character:GetChildren()) do
-                if item:IsA("Accessory") and Cosmetic.profile ~= "Agent" then
+                if item:IsA("Accessory") then
                     for _, part in ipairs(item:GetDescendants()) do if part:IsA("BasePart") then hide(part, "body") end end
                 end
             end
         end
-        if originalState and LocalPlayer.Character == character and Cosmetic.profile ~= "Agent" then
+        if originalState and LocalPlayer.Character == character then
             Cosmetic.sourceUnchanged = protectedState(character) == originalState
             assert(Cosmetic.sourceUnchanged, "原角色或武器状态发生变化，已停止美化")
         end
-        Cosmetic.status = character and (profiles[Cosmetic.profile].label .. (Cosmetic.profile == "Skeleton" and (" / " .. Cosmetic.variant) or Cosmetic.profile == "Agent" and (" / " .. Cosmetic.agentColor) or "") .. " 本地显示已应用") or "等待角色生成"
+        Cosmetic.status = character and (profiles[Cosmetic.profile].label .. (Cosmetic.profile == "Skeleton" and (" / " .. Cosmetic.variant) or "") .. " 本地显示已应用") or "等待角色生成"
     end
     Cosmetic.assetStatusReport = function() return Cosmetic.assetStatus end
     function Cosmetic.getDiagnostics()
         return {version = Cosmetic.version, profile = Cosmetic.profile, variant = Cosmetic.variant, enabled = Cosmetic.enabled, status = Cosmetic.status,
-            sourceUnchanged = Cosmetic.sourceUnchanged, applications = Cosmetic.applications, agentColor = Cosmetic.agentColor, secretBlack = Cosmetic.secretBlack, assets = Cosmetic.assetStatus,
+            sourceUnchanged = Cosmetic.sourceUnchanged, applications = Cosmetic.applications, assets = Cosmetic.assetStatus,
             shots = Cosmetic.shots, lastShotSource = Cosmetic.lastShotSource, physicsReassertions = Cosmetic.physicsReassertions or 0,
             primaryShotSource = Cosmetic.primaryShotSource, shotSignals = Cosmetic.shotSignals, suppressedSignals = Cosmetic.suppressedSignals or 0, error = Cosmetic.lastError}
     end
@@ -7150,11 +6738,8 @@ do
             moonSound = catalog.ShotSounds and catalog.ShotSounds[Cosmetic.profile]
             local nativePack = findPath(Replicated:FindFirstChild("FX"), "Tracers." .. Cosmetic.profile)
             queueAssetLoad(nativePack, "shotAssets")
-            if Cosmetic.profile == "Agent" then resolveAgentAssets()
-            else
-                Cosmetic.assetStatus.shotSound = moonSound and tostring(moonSound.Sound) or "枪声目录未就绪"
-                Cosmetic.assetStatus.tracer = "使用 FX.Tracers." .. Cosmetic.profile .. ".Tracer"
-            end
+            Cosmetic.assetStatus.shotSound = moonSound and tostring(moonSound.Sound) or "枪声目录未就绪"
+            Cosmetic.assetStatus.tracer = "使用 FX.Tracers." .. Cosmetic.profile .. ".Tracer"
             if profile.skin then assert(catalog.Skins[profile.skin], "商城枪械涂装未就绪") end
             look.color, look.material, look.noHead = profile.color, Enum.Material.Neon, true
             for _,display in ipairs(Collection:GetTagged("VitrineSunMoon")) do
@@ -7167,7 +6752,7 @@ do
                     break
                 end
             end
-            if Cosmetic.profile ~= "Skeleton" and Cosmetic.profile ~= "Agent" then
+            if Cosmetic.profile ~= "Skeleton" then
                 assert(Replicated:FindFirstChild("CostumeFX") and Replicated.CostumeFX:FindFirstChild(Cosmetic.profile), "角色特效资源未就绪")
             end
             Cosmetic.lastError = nil
@@ -7188,10 +6773,7 @@ do
         cleanup()
         Cosmetic.profile, Cosmetic.variant = profile, variant or Cosmetic.variant
         Cosmetic.assetStatus = {}
-        note("pack", profile .. ":" .. (profile == "Agent" and Cosmetic.agentColor or Cosmetic.variant))
-        if UI.agentColor then UI.agentColor:SetVisibility(profile == "Agent") end
-        if UI.agentTheme then UI.agentTheme:SetVisibility(profile == "Agent") end
-        if UI.agentTracker then UI.agentTracker:SetVisibility(profile == "Agent") end
+        note("pack", profile .. ":" .. Cosmetic.variant)
         if UI.skeletonColor then
             if profile ~= "Skeleton" then UI.skeletonColor:SetOpen(false) end
             UI.skeletonColor:SetVisibility(profile == "Skeleton")
@@ -7200,23 +6782,13 @@ do
     end
     local moonSection = tabs.packs:AddSection("商城套装")
     UI.moonToggle = control(moonSection:AddToggle("urbanPackEnabled", {Title = "开启美化", Default = false}), Cosmetic.setEnabled)
-    control(moonSection:AddDropdown("urbanPack", {Title = "套装", Values = {"月亮 MOON", "太阳 SUN", "骷髅 SKELETON", "SECRET AGENT PACK"}, Default = "月亮 MOON", Multi = false}), function(value)
-        Cosmetic.select(value == "SECRET AGENT PACK" and "Agent" or value == "太阳 SUN" and "Sun" or value == "骷髅 SKELETON" and "Skeleton" or "Moon")
+    control(moonSection:AddDropdown("urbanPack", {Title = "套装", Values = {"月亮 MOON", "太阳 SUN", "骷髅 SKELETON"}, Default = "月亮 MOON", Multi = false}), function(value)
+        Cosmetic.select(value == "太阳 SUN" and "Sun" or value == "骷髅 SKELETON" and "Skeleton" or "Moon")
     end)
     UI.skeletonColor = control(moonSection:AddDropdown("urbanSkeletonColor", {Title = "骷髅颜色", Values = {"Bone", "Moss", "Red", "Black", "Pearl", "Ember", "Gold"}, Default = "Bone", Multi = false}), function(value)
         Cosmetic.select(Cosmetic.profile, value)
     end)
     UI.skeletonColor:SetVisibility(Cosmetic.profile == "Skeleton")
-    UI.agentColor = control(moonSection:AddDropdown("urbanAgentColor", {Title = "特工配色", Values = {"Black", "White", "Red", "Brown", "Pinstripe"}, Default = "Black", Multi = false}), function(value)
-        Cosmetic.agentColor = value
-        if Cosmetic.profile == "Agent" then Cosmetic.select("Agent") end
-    end)
-    UI.agentTracker = control(moonSection:AddToggle("urbanAgentProgress", {Title = "特工真实击杀进度", Default = true}), function(value)
-        Cosmetic.trackerEnabled = value
-        if not value then destroyTracker() end
-    end)
-    UI.agentColor:SetVisibility(Cosmetic.profile == "Agent")
-    UI.agentTracker:SetVisibility(Cosmetic.profile == "Agent")
     local audio = tabs.effects:AddSection("开火表现")
     control(audio:AddToggle("urbanShotEffects", {Title = "套装曳光与枪口特效", Default = true}), function(value) Cosmetic.shotEffects = value end)
     control(audio:AddToggle("urbanShotSounds", {Title = "套装枪声与音效", Default = true}), function(value)
@@ -7266,12 +6838,6 @@ do
             local head = bodySource and bodySource:FindFirstChild("Head")
             local near = camera and head and (camera.CFrame.Position - head.Position).Magnitude < 1.6
             local bodyHidden = near or (clientState and (clientState.Scoped or clientState.Spectating))
-            if agentWear then
-                local alpha = bodyHidden and 1 or 0
-                for part in pairs(agentWear.parts) do
-                    if part.Parent and part.LocalTransparencyModifier ~= alpha then part.LocalTransparencyModifier = alpha end
-                end
-            end
             local gunHidden = clientState and clientState.Scoped
             table.clear(moveParts); table.clear(moveFrames)
             for _, link in ipairs(links) do
@@ -7303,7 +6869,7 @@ settings:AddButton({Title = "导出本次诊断", Callback = function()
     safe(function()
         assert(type(writefile) == "function", "当前执行器不支持文件写入")
         local filename = "urban-fluent-" .. tostring(os.time()) .. ".json"
-        local report = {schema = "urban-fluent/7.2", timestamp = os.time(), placeId = game.PlaceId,
+        local report = {schema = "urban-fluent/7.3", timestamp = os.time(), placeId = game.PlaceId,
             cosmetic = UI.cosmetics and UI.cosmetics.getDiagnostics(), fill = UI.fill and UI.fill.getDiagnostics(),
             events = UI.events}
         writefile(filename, game:GetService("HttpService"):JSONEncode(report))
